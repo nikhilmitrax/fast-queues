@@ -56,6 +56,12 @@ pub struct SpscRing {
     layout: Layout,
     enqueue_pos: AtomicU64,
     dequeue_pos: AtomicU64,
+    cached_enqueue_pos: AtomicU64,
+    cached_dequeue_pos: AtomicU64,
+    #[cfg(test)]
+    enqueue_refresh_count: AtomicU64,
+    #[cfg(test)]
+    dequeue_refresh_count: AtomicU64,
 }
 
 unsafe impl Send for SpscRing {}
@@ -73,6 +79,12 @@ impl SpscRing {
             layout,
             enqueue_pos: AtomicU64::new(0),
             dequeue_pos: AtomicU64::new(0),
+            cached_enqueue_pos: AtomicU64::new(0),
+            cached_dequeue_pos: AtomicU64::new(0),
+            #[cfg(test)]
+            enqueue_refresh_count: AtomicU64::new(0),
+            #[cfg(test)]
+            dequeue_refresh_count: AtomicU64::new(0),
         })
     }
 
@@ -92,6 +104,12 @@ impl SpscRing {
             layout,
             enqueue_pos: AtomicU64::new(enqueue_pos),
             dequeue_pos: AtomicU64::new(dequeue_pos),
+            cached_enqueue_pos: AtomicU64::new(enqueue_pos),
+            cached_dequeue_pos: AtomicU64::new(dequeue_pos),
+            #[cfg(test)]
+            enqueue_refresh_count: AtomicU64::new(0),
+            #[cfg(test)]
+            dequeue_refresh_count: AtomicU64::new(0),
         })
     }
 
@@ -163,35 +181,12 @@ impl SpscRing {
         }
         unsafe {
             let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
-            if self.layout.capacity == 1 {
-                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
-                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
-                    return TryPutMany::Full;
-                }
-            }
-
-            let capacity = self.layout.capacity as u64;
-            let max_claim = max_messages.min(self.layout.capacity);
-            let mut claim_count = 0;
-            while claim_count < max_claim {
-                let current = enqueue_pos + claim_count as u64;
-                let index = (current % capacity) as usize;
-                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-                let seq = slot.sequence.load(Ordering::Acquire);
-                let diff = seq as i64 - current as i64;
-                if diff == 0 {
-                    claim_count += 1;
-                } else if diff < 0 {
-                    break;
-                } else {
-                    std::hint::spin_loop();
-                    break;
-                }
-            }
-
-            if claim_count == 0 {
+            let available = self.available_for_put(enqueue_pos);
+            if available == 0 {
                 return TryPutMany::Full;
             }
+            let capacity = self.layout.capacity as u64;
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
             for offset in 0..claim_count {
                 let current = enqueue_pos + offset as u64;
                 let index = (current % capacity) as usize;
@@ -304,35 +299,12 @@ impl SpscRing {
         }
         unsafe {
             let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
-            if self.layout.capacity == 1 {
-                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
-                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
-                    return TryPutMany::Full;
-                }
-            }
-
-            let capacity = self.layout.capacity as u64;
-            let max_claim = max_messages.min(self.layout.capacity);
-            let mut claim_count = 0;
-            while claim_count < max_claim {
-                let current = enqueue_pos + claim_count as u64;
-                let index = (current % capacity) as usize;
-                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-                let seq = slot.sequence.load(Ordering::Acquire);
-                let diff = seq as i64 - current as i64;
-                if diff == 0 {
-                    claim_count += 1;
-                } else if diff < 0 {
-                    break;
-                } else {
-                    std::hint::spin_loop();
-                    break;
-                }
-            }
-
-            if claim_count == 0 {
+            let available = self.available_for_put(enqueue_pos);
+            if available == 0 {
                 return TryPutMany::Full;
             }
+            let capacity = self.layout.capacity as u64;
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
             copy_packed_records_into_slots(
                 self.base(),
                 &self.layout,
@@ -640,28 +612,12 @@ impl SpscRing {
         }
         unsafe {
             let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
-            let capacity = self.layout.capacity as u64;
-            let max_claim = max_messages.min(self.layout.capacity);
-            let mut claim_count = 0;
-            while claim_count < max_claim {
-                let current = dequeue_pos + claim_count as u64;
-                let index = (current % capacity) as usize;
-                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-                let seq = slot.sequence.load(Ordering::Acquire);
-                let diff = seq as i64 - (current + 1) as i64;
-                if diff == 0 {
-                    claim_count += 1;
-                } else if diff < 0 {
-                    break;
-                } else {
-                    std::hint::spin_loop();
-                    break;
-                }
-            }
-
-            if claim_count == 0 {
+            let available = self.available_for_get(dequeue_pos);
+            if available == 0 {
                 return TryGetMany::Empty;
             }
+            let capacity = self.layout.capacity as u64;
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
             for offset in 0..claim_count {
                 let current = dequeue_pos + offset as u64;
                 let index = (current % capacity) as usize;
@@ -700,28 +656,12 @@ impl SpscRing {
         }
         unsafe {
             let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
-            let capacity = self.layout.capacity as u64;
-            let max_claim = max_messages.min(self.layout.capacity);
-            let mut claim_count = 0;
-            while claim_count < max_claim {
-                let current = dequeue_pos + claim_count as u64;
-                let index = (current % capacity) as usize;
-                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-                let seq = slot.sequence.load(Ordering::Acquire);
-                let diff = seq as i64 - (current + 1) as i64;
-                if diff == 0 {
-                    claim_count += 1;
-                } else if diff < 0 {
-                    break;
-                } else {
-                    std::hint::spin_loop();
-                    break;
-                }
-            }
-
-            if claim_count == 0 {
+            let available = self.available_for_get(dequeue_pos);
+            if available == 0 {
                 return TryGetMany::Empty;
             }
+            let capacity = self.layout.capacity as u64;
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
             copy_packed_records_from_slots_unchecked(
                 self.base(),
                 &self.layout,
@@ -753,6 +693,61 @@ impl SpscRing {
 
     fn base(&self) -> *mut u8 {
         unsafe { self.memory.as_mut_slice().as_mut_ptr() }
+    }
+
+    fn available_for_put(&self, enqueue_pos: u64) -> usize {
+        let capacity = self.layout.capacity as u64;
+        let cached_dequeue_pos = self.cached_dequeue_pos.load(Ordering::Relaxed);
+        let mut used = enqueue_pos.saturating_sub(cached_dequeue_pos);
+        if used >= capacity {
+            let refreshed_dequeue_pos = self.refresh_cached_dequeue_pos();
+            used = enqueue_pos.saturating_sub(refreshed_dequeue_pos);
+            if used >= capacity {
+                return 0;
+            }
+        }
+        (capacity - used) as usize
+    }
+
+    fn available_for_get(&self, dequeue_pos: u64) -> usize {
+        let capacity = self.layout.capacity as u64;
+        let cached_enqueue_pos = self.cached_enqueue_pos.load(Ordering::Relaxed);
+        let mut available = cached_enqueue_pos.saturating_sub(dequeue_pos);
+        if available == 0 {
+            let refreshed_enqueue_pos = self.refresh_cached_enqueue_pos();
+            available = refreshed_enqueue_pos.saturating_sub(dequeue_pos);
+        }
+        available.min(capacity) as usize
+    }
+
+    fn refresh_cached_dequeue_pos(&self) -> u64 {
+        #[cfg(test)]
+        self.dequeue_refresh_count.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            let pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+            self.cached_dequeue_pos.store(pos, Ordering::Relaxed);
+            pos
+        }
+    }
+
+    fn refresh_cached_enqueue_pos(&self) -> u64 {
+        #[cfg(test)]
+        self.enqueue_refresh_count.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            let pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
+            self.cached_enqueue_pos.store(pos, Ordering::Relaxed);
+            pos
+        }
+    }
+
+    #[cfg(test)]
+    fn test_dequeue_refresh_count(&self) -> u64 {
+        self.dequeue_refresh_count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn test_enqueue_refresh_count(&self) -> u64 {
+        self.enqueue_refresh_count.load(Ordering::Relaxed)
     }
 }
 
@@ -1148,6 +1143,100 @@ mod tests {
         }
 
         assert_eq!(&out, b"aabbcc");
+    }
+
+    #[test]
+    fn spsc_full_slot_batch_paths_use_cached_cursor_availability() {
+        let ring = SpscRing::create(4, 2).expect("ring");
+        let packed = *b"aabbccdd";
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_full_slots_from_ptr(packed.as_ptr(), 4) },
+            TryPutMany::Stored(4)
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 0);
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_full_slots_from_ptr(packed.as_ptr(), 1) },
+            TryPutMany::Full
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 1);
+
+        let mut first = [0_u8; 4];
+        assert!(matches!(
+            unsafe { ring.try_get_many_full_slots_into_ptr(first.as_mut_ptr(), 2) },
+            TryGetMany::Loaded(2)
+        ));
+        assert_eq!(&first, b"aabb");
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
+
+        let mut second = [0_u8; 4];
+        assert!(matches!(
+            unsafe { ring.try_get_many_full_slots_into_ptr(second.as_mut_ptr(), 2) },
+            TryGetMany::Loaded(2)
+        ));
+        assert_eq!(&second, b"ccdd");
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
+
+        let mut empty = [0_u8; 2];
+        assert!(matches!(
+            unsafe { ring.try_get_many_full_slots_into_ptr(empty.as_mut_ptr(), 1) },
+            TryGetMany::Empty
+        ));
+        assert_eq!(ring.test_enqueue_refresh_count(), 2);
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_full_slots_from_ptr(packed.as_ptr(), 1) },
+            TryPutMany::Stored(1)
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 2);
+    }
+
+    #[test]
+    fn spsc_fixed_unchecked_batch_paths_use_cached_cursor_availability() {
+        let ring = SpscRing::create(4, 2).expect("ring");
+        let packed = *b"aabbccdd";
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 4) },
+            TryPutMany::Stored(4)
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 0);
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 1) },
+            TryPutMany::Full
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 1);
+
+        let mut first = [0_u8; 4];
+        assert!(matches!(
+            unsafe { ring.try_get_many_fixed_into_ptr_unchecked(first.as_mut_ptr(), 2, 2) },
+            TryGetMany::Loaded(2)
+        ));
+        assert_eq!(&first, b"aabb");
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
+
+        let mut second = [0_u8; 4];
+        assert!(matches!(
+            unsafe { ring.try_get_many_fixed_into_ptr_unchecked(second.as_mut_ptr(), 2, 2) },
+            TryGetMany::Loaded(2)
+        ));
+        assert_eq!(&second, b"ccdd");
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
+
+        let mut empty = [0_u8; 2];
+        assert!(matches!(
+            unsafe { ring.try_get_many_fixed_into_ptr_unchecked(empty.as_mut_ptr(), 2, 1) },
+            TryGetMany::Empty
+        ));
+        assert_eq!(ring.test_enqueue_refresh_count(), 2);
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 1) },
+            TryPutMany::Stored(1)
+        ));
+        assert_eq!(ring.test_dequeue_refresh_count(), 2);
     }
 
     #[test]
