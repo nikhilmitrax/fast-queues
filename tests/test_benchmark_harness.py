@@ -1,10 +1,78 @@
 import json
 import subprocess
 import sys
+import time
 import unittest
+
+import benchmarks.bench_queues as bench
 
 
 class BenchmarkHarnessTests(unittest.TestCase):
+    def test_worker_functions_wait_for_start_event_before_queue_access(self) -> None:
+        class Gate:
+            def __init__(self) -> None:
+                self.waits = 0
+
+            def wait(self) -> None:
+                self.waits += 1
+
+        class QueueProbe:
+            def __init__(self, gate: Gate, value: bytes = b"x") -> None:
+                self.gate = gate
+                self.value = value
+                self.operations: list[str] = []
+
+            def put(self, _payload: bytes) -> None:
+                if self.gate.waits == 0:
+                    raise AssertionError("put happened before start event")
+                self.operations.append("put")
+
+            def get(self) -> bytes:
+                if self.gate.waits == 0:
+                    raise AssertionError("get happened before start event")
+                self.operations.append("get")
+                return self.value
+
+        producer_gate = Gate()
+        producer_queue = QueueProbe(producer_gate)
+        bench._producer(producer_queue, b"x", 2, producer_gate)
+        self.assertEqual(producer_gate.waits, 1)
+        self.assertEqual(producer_queue.operations, ["put", "put"])
+
+        consumer_gate = Gate()
+        consumer_queue = QueueProbe(consumer_gate)
+        bench._consumer(consumer_queue, 2, consumer_gate)
+        self.assertEqual(consumer_gate.waits, 1)
+        self.assertEqual(consumer_queue.operations, ["get", "get"])
+
+        latency_producer_gate = Gate()
+        latency_producer_queue = QueueProbe(latency_producer_gate)
+        bench._latency_producer(latency_producer_queue, 8, 1, latency_producer_gate)
+        self.assertEqual(latency_producer_gate.waits, 1)
+        self.assertEqual(latency_producer_queue.operations, ["put"])
+
+        timestamp = time.perf_counter_ns().to_bytes(8, "little")
+        latency_consumer_gate = Gate()
+        latency_consumer_queue = QueueProbe(latency_consumer_gate, timestamp)
+        latency_out = QueueProbe(latency_consumer_gate)
+        bench._latency_consumer(
+            latency_consumer_queue,
+            1,
+            latency_out,
+            latency_consumer_gate,
+        )
+        self.assertEqual(latency_consumer_gate.waits, 1)
+        self.assertEqual(latency_consumer_queue.operations, ["get"])
+        self.assertEqual(latency_out.operations, ["put"])
+
+        roundtrip_gate = Gate()
+        request_queue = QueueProbe(roundtrip_gate, b"request")
+        response_queue = QueueProbe(roundtrip_gate)
+        bench._roundtrip_echo(request_queue, response_queue, 1, roundtrip_gate)
+        self.assertEqual(roundtrip_gate.waits, 1)
+        self.assertEqual(request_queue.operations, ["get"])
+        self.assertEqual(response_queue.operations, ["put"])
+
     def test_tiny_benchmark_outputs_json_records(self) -> None:
         completed = subprocess.run(
             [

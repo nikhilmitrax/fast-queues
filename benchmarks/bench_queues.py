@@ -50,24 +50,40 @@ class BenchResult:
     torch_version: str | None
 
 
-def _producer(q, payload: bytes, count: int) -> None:
+def _wait_for_start(start_event=None, ready_q=None) -> None:
+    if ready_q is not None:
+        ready_q.put(None)
+    if start_event is not None:
+        start_event.wait()
+
+
+def _wait_for_ready(ready_q, count: int) -> None:
+    for _ in range(count):
+        ready_q.get(timeout=10)
+
+
+def _producer(q, payload: bytes, count: int, start_event=None, ready_q=None) -> None:
+    _wait_for_start(start_event, ready_q)
     for _ in range(count):
         q.put(payload)
 
 
-def _consumer(q, count: int) -> None:
+def _consumer(q, count: int, start_event=None, ready_q=None) -> None:
+    _wait_for_start(start_event, ready_q)
     for _ in range(count):
         q.get()
 
 
-def _latency_producer(q, payload_size: int, count: int) -> None:
+def _latency_producer(q, payload_size: int, count: int, start_event=None, ready_q=None) -> None:
+    _wait_for_start(start_event, ready_q)
     padding = b"x" * max(payload_size - 8, 0)
     for _ in range(count):
         started_ns = time.perf_counter_ns()
         q.put(started_ns.to_bytes(8, "little") + padding)
 
 
-def _latency_consumer(q, count: int, out: mp.Queue) -> None:
+def _latency_consumer(q, count: int, out: mp.Queue, start_event=None, ready_q=None) -> None:
+    _wait_for_start(start_event, ready_q)
     latencies_us: list[float] = []
     for _ in range(count):
         payload = q.get()
@@ -76,7 +92,8 @@ def _latency_consumer(q, count: int, out: mp.Queue) -> None:
     out.put(latencies_us)
 
 
-def _roundtrip_echo(request_q, response_q, count: int) -> None:
+def _roundtrip_echo(request_q, response_q, count: int, start_event=None, ready_q=None) -> None:
+    _wait_for_start(start_event, ready_q)
     for _ in range(count):
         response_q.put(request_q.get())
 
@@ -112,19 +129,24 @@ def _bench_queue(
     if consumed_total != produced_total:
         raise ValueError("messages must divide evenly across producers and consumers")
 
+    start_event = ctx.Event()
+    ready_q = ctx.Queue()
     consumer_processes = [
-        ctx.Process(target=_consumer, args=(q, per_consumer)) for _ in range(consumers)
+        ctx.Process(target=_consumer, args=(q, per_consumer, start_event, ready_q))
+        for _ in range(consumers)
     ]
     producer_processes = [
-        ctx.Process(target=_producer, args=(q, payload, per_producer))
+        ctx.Process(target=_producer, args=(q, payload, per_producer, start_event, ready_q))
         for _ in range(producers)
     ]
 
-    start = time.perf_counter()
     for process in consumer_processes:
         process.start()
     for process in producer_processes:
         process.start()
+    _wait_for_ready(ready_q, len(consumer_processes) + len(producer_processes))
+    start = time.perf_counter()
+    start_event.set()
     for process in producer_processes:
         process.join()
         if process.exitcode != 0:
@@ -138,6 +160,7 @@ def _bench_queue(
     close = getattr(q, "close", None)
     if close is not None:
         close()
+    ready_q.close()
 
     latency_p50_us, latency_p99_us = _bench_latency(
         queue_factory=queue_factory,
@@ -206,12 +229,20 @@ def _bench_latency(
 
     q = queue_factory()
     out = ctx.Queue()
+    start_event = ctx.Event()
+    ready_q = ctx.Queue()
     consumer_processes = [
-        ctx.Process(target=_latency_consumer, args=(q, per_consumer, out))
+        ctx.Process(
+            target=_latency_consumer,
+            args=(q, per_consumer, out, start_event, ready_q),
+        )
         for _ in range(consumers)
     ]
     producer_processes = [
-        ctx.Process(target=_latency_producer, args=(q, payload_size, per_producer))
+        ctx.Process(
+            target=_latency_producer,
+            args=(q, payload_size, per_producer, start_event, ready_q),
+        )
         for _ in range(producers)
     ]
 
@@ -219,6 +250,8 @@ def _bench_latency(
         process.start()
     for process in producer_processes:
         process.start()
+    _wait_for_ready(ready_q, len(consumer_processes) + len(producer_processes))
+    start_event.set()
     for process in producer_processes:
         process.join()
         if process.exitcode != 0:
@@ -235,6 +268,7 @@ def _bench_latency(
     close = getattr(q, "close", None)
     if close is not None:
         close()
+    ready_q.close()
 
     latencies_us.sort()
     p50 = statistics.median(latencies_us)
@@ -251,11 +285,15 @@ def _bench_roundtrip_latency(
     request_q = queue_factory()
     response_q = queue_factory()
     payload = b"x" * payload_size
+    start_event = ctx.Event()
+    ready_q = ctx.Queue()
     worker = ctx.Process(
         target=_roundtrip_echo,
-        args=(request_q, response_q, messages),
+        args=(request_q, response_q, messages, start_event, ready_q),
     )
     worker.start()
+    _wait_for_ready(ready_q, 1)
+    start_event.set()
 
     latencies_us: list[float] = []
     for _ in range(messages):
@@ -272,6 +310,7 @@ def _bench_roundtrip_latency(
         close = getattr(q, "close", None)
         if close is not None:
             close()
+    ready_q.close()
 
     latencies_us.sort()
     p50 = statistics.median(latencies_us)
