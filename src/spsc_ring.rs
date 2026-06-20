@@ -35,8 +35,8 @@ pub struct SpscClaimedMessage<'a> {
 pub struct SpscRing {
     memory: SharedMemory,
     layout: Layout,
-    cached_enqueue_pos: AtomicU64,
-    cached_dequeue_pos: AtomicU64,
+    enqueue_pos: AtomicU64,
+    dequeue_pos: AtomicU64,
 }
 
 unsafe impl Send for SpscRing {}
@@ -52,25 +52,27 @@ impl SpscRing {
         Ok(Self {
             memory,
             layout,
-            cached_enqueue_pos: AtomicU64::new(0),
-            cached_dequeue_pos: AtomicU64::new(0),
+            enqueue_pos: AtomicU64::new(0),
+            dequeue_pos: AtomicU64::new(0),
         })
     }
 
     pub fn open(name: &str, capacity: usize, slot_size: usize) -> Result<Self, String> {
         let layout = Layout::new(capacity, slot_size)?;
         let memory = SharedMemory::open(name, layout.total_len)?;
-        unsafe {
-            validate_header(
-                &*header_ptr(memory.as_mut_slice().as_mut_ptr(), &layout),
-                &layout,
-            )?;
-        }
+        let (enqueue_pos, dequeue_pos) = unsafe {
+            let header = &*header_ptr(memory.as_mut_slice().as_mut_ptr(), &layout);
+            validate_header(header, &layout)?;
+            (
+                header.enqueue_pos.value.load(Ordering::Acquire),
+                header.dequeue_pos.value.load(Ordering::Acquire),
+            )
+        };
         Ok(Self {
             memory,
             layout,
-            cached_enqueue_pos: AtomicU64::new(0),
-            cached_dequeue_pos: AtomicU64::new(0),
+            enqueue_pos: AtomicU64::new(enqueue_pos),
+            dequeue_pos: AtomicU64::new(dequeue_pos),
         })
     }
 
@@ -129,25 +131,30 @@ impl SpscRing {
             return SpscTryPutClaim::Closed;
         }
         unsafe {
-            let header = &*self.header();
-            let enqueue_pos = header.enqueue_pos.value.load(Ordering::Relaxed);
-            let mut dequeue_pos = self.cached_dequeue_pos.load(Ordering::Relaxed);
-            if enqueue_pos.saturating_sub(dequeue_pos) >= self.layout.capacity as u64 {
-                dequeue_pos = header.dequeue_pos.value.load(Ordering::Acquire);
-                self.cached_dequeue_pos
-                    .store(dequeue_pos, Ordering::Relaxed);
-                if enqueue_pos.saturating_sub(dequeue_pos) >= self.layout.capacity as u64 {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            if self.layout.capacity == 1 {
+                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
                     return SpscTryPutClaim::Full;
                 }
             }
-
             let index = (enqueue_pos % self.layout.capacity as u64) as usize;
-            SpscTryPutClaim::Claimed(SpscClaimedSlot {
-                ring: self,
-                index,
-                pos: enqueue_pos,
-                published: false,
-            })
+            let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+            let seq = slot.sequence.load(Ordering::Acquire);
+            let diff = seq as i64 - enqueue_pos as i64;
+            if diff == 0 {
+                SpscTryPutClaim::Claimed(SpscClaimedSlot {
+                    ring: self,
+                    index,
+                    pos: enqueue_pos,
+                    published: false,
+                })
+            } else if diff < 0 {
+                SpscTryPutClaim::Full
+            } else {
+                std::hint::spin_loop();
+                SpscTryPutClaim::Full
+            }
         }
     }
 
@@ -172,20 +179,18 @@ impl SpscRing {
             return SpscTryGetClaim::Closed;
         }
         unsafe {
-            let header = &*self.header();
-            let dequeue_pos = header.dequeue_pos.value.load(Ordering::Relaxed);
-            let mut enqueue_pos = self.cached_enqueue_pos.load(Ordering::Relaxed);
-            if dequeue_pos == enqueue_pos {
-                enqueue_pos = header.enqueue_pos.value.load(Ordering::Acquire);
-                self.cached_enqueue_pos
-                    .store(enqueue_pos, Ordering::Relaxed);
-                if dequeue_pos == enqueue_pos {
-                    return SpscTryGetClaim::Empty;
-                }
-            }
-
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
             let index = (dequeue_pos % self.layout.capacity as u64) as usize;
             let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+            let seq = slot.sequence.load(Ordering::Acquire);
+            let diff = seq as i64 - (dequeue_pos + 1) as i64;
+            if diff < 0 {
+                return SpscTryGetClaim::Empty;
+            }
+            if diff > 0 {
+                std::hint::spin_loop();
+                return SpscTryGetClaim::Empty;
+            }
             let len = slot.len.load(Ordering::Relaxed) as usize;
             SpscTryGetClaim::Loaded(SpscClaimedMessage {
                 ring: self,
@@ -229,11 +234,13 @@ impl SpscClaimedSlot<'_> {
         unsafe {
             let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, self.index);
             slot.len.store(len as u32, Ordering::Relaxed);
-            let header = &*self.ring.header();
-            header
+            let next_pos = self.pos + 1;
+            slot.sequence.store(next_pos, Ordering::Release);
+            self.ring.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.ring.header())
                 .enqueue_pos
                 .value
-                .store(self.pos + 1, Ordering::Release);
+                .store(next_pos, Ordering::Release);
         }
         self.published = true;
     }
@@ -260,11 +267,17 @@ impl SpscClaimedMessage<'_> {
             return;
         }
         unsafe {
-            let header = &*self.ring.header();
-            header
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, self.index);
+            slot.sequence.store(
+                self.pos + self.ring.layout.capacity as u64,
+                Ordering::Release,
+            );
+            let next_pos = self.pos + 1;
+            self.ring.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.ring.header())
                 .dequeue_pos
                 .value
-                .store(self.pos + 1, Ordering::Release);
+                .store(next_pos, Ordering::Release);
         }
         self.released = true;
     }

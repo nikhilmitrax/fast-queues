@@ -216,11 +216,43 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int, default=1024)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--queue", choices=["all", "queue", "spsc"], default="all")
+    parser.add_argument(
+        "--mode",
+        choices=[
+            "all",
+            "single",
+            "batch",
+            "batch_into",
+            "batch_into_count",
+            "batch_from_into_count",
+        ],
+        default="all",
+    )
     parser.add_argument("--json-only", action="store_true")
     args = parser.parse_args()
 
     if args.batch_size <= 0:
         raise ValueError("batch_size must be greater than 0")
+
+    queue_factories = [
+        ("fast_multiprocessing.Queue", Queue),
+        ("fast_multiprocessing.SpscQueue", SpscQueue),
+    ]
+    if args.queue == "queue":
+        queue_factories = [("fast_multiprocessing.Queue", Queue)]
+    elif args.queue == "spsc":
+        queue_factories = [("fast_multiprocessing.SpscQueue", SpscQueue)]
+
+    modes = [
+        "single",
+        "batch",
+        "batch_into",
+        "batch_into_count",
+        "batch_from_into_count",
+    ]
+    if args.mode != "all":
+        modes = [args.mode]
 
     records = [
         asdict(
@@ -235,17 +267,8 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for queue_name, queue_factory in (
-            ("fast_multiprocessing.Queue", Queue),
-            ("fast_multiprocessing.SpscQueue", SpscQueue),
-        )
-        for mode in (
-            "single",
-            "batch",
-            "batch_into",
-            "batch_into_count",
-            "batch_from_into_count",
-        )
+        for queue_name, queue_factory in queue_factories
+        for mode in modes
     ]
 
     if args.json_only:
