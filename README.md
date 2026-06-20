@@ -50,3 +50,7 @@ for record in records:
     print(record["queue"], int(record["messages_per_second"]), "msgs/s", round(record["mib_per_second"], 2), "MiB/s")
 PY
 ```
+
+## Current Milestone Status
+
+The first Rust shared-memory queue milestone passes correctness tests and beats the selected local baseline in `benchmarks/results/local-baseline.json`. Torch was not installed in the local benchmark environment, so the current recorded speed gate compares against the fastest available Python multiprocessing queue baseline.
