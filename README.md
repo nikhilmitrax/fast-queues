@@ -52,6 +52,12 @@ python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacit
 
 The batch benchmark includes `Queue`, fixed-record MPMC `FixedQueue`, `SpscQueue`, and fixed-record `FixedSpscQueue`. When `--slot-size` is omitted, fixed-record modes use `--payload-size` as the slot size.
 
+For contended MPSC packed-producer runs, pass `--producer-claim-limit` to benchmark the opt-in claim-splitting path for `Queue` or `FixedQueue`:
+
+```bash
+python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacity 8192 --batch-size 4096 --queue queue --mode batch_from_fixed_into_count_unchecked --producer-claim-limit 32
+```
+
 Sweep fixed-record SPSC batch tuning:
 
 ```bash

@@ -26,6 +26,7 @@ class BatchBenchResult:
     batch_size: int
     capacity: int
     slot_size: int
+    producer_claim_limit: int | None
     seconds: float
     messages_per_second: float
     mib_per_second: float
@@ -198,9 +199,10 @@ def _bench_mode(
     batch_size: int,
     capacity: int,
     slot_size: int,
+    producer_claim_limit: int | None,
 ) -> BatchBenchResult:
     ctx = mp.get_context("spawn")
-    q = queue_factory(capacity, slot_size, payload_size)
+    q = queue_factory(capacity, slot_size, payload_size, producer_claim_limit)
     actual_slot_size = int(getattr(q, "slot_size", slot_size))
     payload = b"x" * payload_size
     start_event = ctx.Event()
@@ -317,6 +319,7 @@ def _bench_mode(
         batch_size=batch_size,
         capacity=capacity,
         slot_size=actual_slot_size,
+        producer_claim_limit=producer_claim_limit,
         seconds=seconds,
         messages_per_second=messages / seconds,
         mib_per_second=mib / seconds,
@@ -335,6 +338,7 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int)
     parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--producer-claim-limit", type=int)
     parser.add_argument(
         "--queue",
         choices=["all", "queue", "spsc", "fixed-queue", "fixed-spsc"],
@@ -362,6 +366,10 @@ def main() -> None:
 
     if args.batch_size <= 0:
         raise ValueError("batch_size must be greater than 0")
+    if args.producer_claim_limit is not None and args.producer_claim_limit <= 0:
+        raise ValueError("producer_claim_limit must be greater than 0")
+    if args.producer_claim_limit is not None and args.queue in {"spsc", "fixed-spsc"}:
+        raise ValueError("producer_claim_limit is only supported for queue and fixed-queue")
     slot_size = args.slot_size if args.slot_size is not None else args.payload_size
     if slot_size < args.payload_size:
         raise ValueError("slot_size must be greater than or equal to payload_size")
@@ -369,71 +377,83 @@ def main() -> None:
     queue_factories = [
         (
             "fast_multiprocessing.Queue",
-            lambda capacity, slot_size, payload_size: Queue(
+            lambda capacity, slot_size, payload_size, producer_claim_limit: Queue(
                 capacity=capacity,
                 slot_size=slot_size,
+                producer_claim_limit=producer_claim_limit,
             ),
+            True,
         ),
         (
             "fast_multiprocessing.SpscQueue",
-            lambda capacity, slot_size, payload_size: SpscQueue(
+            lambda capacity, slot_size, payload_size, producer_claim_limit: SpscQueue(
                 capacity=capacity,
                 slot_size=slot_size,
             ),
+            False,
         ),
         (
             "fast_multiprocessing.FixedQueue",
-            lambda capacity, slot_size, payload_size: FixedQueue(
+            lambda capacity, slot_size, payload_size, producer_claim_limit: FixedQueue(
                 capacity=capacity,
                 record_size=payload_size,
+                producer_claim_limit=producer_claim_limit,
             ),
+            True,
         ),
         (
             "fast_multiprocessing.FixedSpscQueue",
-            lambda capacity, slot_size, payload_size: FixedSpscQueue(
+            lambda capacity, slot_size, payload_size, producer_claim_limit: FixedSpscQueue(
                 capacity=capacity,
                 record_size=payload_size,
             ),
+            False,
         ),
     ]
     if args.queue == "queue":
         queue_factories = [
             (
                 "fast_multiprocessing.Queue",
-                lambda capacity, slot_size, payload_size: Queue(
+                lambda capacity, slot_size, payload_size, producer_claim_limit: Queue(
                     capacity=capacity,
                     slot_size=slot_size,
+                    producer_claim_limit=producer_claim_limit,
                 ),
+                True,
             )
         ]
     elif args.queue == "spsc":
         queue_factories = [
             (
                 "fast_multiprocessing.SpscQueue",
-                lambda capacity, slot_size, payload_size: SpscQueue(
+                lambda capacity, slot_size, payload_size, producer_claim_limit: SpscQueue(
                     capacity=capacity,
                     slot_size=slot_size,
                 ),
+                False,
             )
         ]
     elif args.queue == "fixed-queue":
         queue_factories = [
             (
                 "fast_multiprocessing.FixedQueue",
-                lambda capacity, slot_size, payload_size: FixedQueue(
+                lambda capacity, slot_size, payload_size, producer_claim_limit: FixedQueue(
                     capacity=capacity,
                     record_size=payload_size,
+                    producer_claim_limit=producer_claim_limit,
                 ),
+                True,
             )
         ]
     elif args.queue == "fixed-spsc":
         queue_factories = [
             (
                 "fast_multiprocessing.FixedSpscQueue",
-                lambda capacity, slot_size, payload_size: FixedSpscQueue(
+                lambda capacity, slot_size, payload_size, producer_claim_limit: FixedSpscQueue(
                     capacity=capacity,
                     record_size=payload_size,
                 ),
+                False,
             )
         ]
 
@@ -474,9 +494,10 @@ def main() -> None:
                 args.batch_size,
                 args.capacity,
                 slot_size,
+                args.producer_claim_limit if supports_claim_limit else None,
             )
         )
-        for queue_name, queue_factory in queue_factories
+        for queue_name, queue_factory, supports_claim_limit in queue_factories
         for mode in modes
         if supports_mode(queue_name, mode)
     ]

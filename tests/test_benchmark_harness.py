@@ -524,6 +524,93 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(records[0]["queue"], "fast_multiprocessing.FixedQueue")
         self.assertEqual(records[0]["mode"], "batch_from_fixed_into_count_unchecked")
 
+    def test_batch_benchmark_can_apply_queue_producer_claim_limit(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "queue",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--producer-claim-limit",
+                "3",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["queue"], "fast_multiprocessing.Queue")
+        self.assertEqual(records[0]["producer_claim_limit"], 3)
+
+    def test_batch_benchmark_can_apply_fixed_queue_producer_claim_limit(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "fixed-queue",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--producer-claim-limit",
+                "3",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["queue"], "fast_multiprocessing.FixedQueue")
+        self.assertEqual(records[0]["producer_claim_limit"], 3)
+
+    def test_batch_benchmark_rejects_producer_claim_limit_for_spsc_queue(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "spsc",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--producer-claim-limit",
+                "3",
+                "--json-only",
+            ],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("producer_claim_limit is only supported", completed.stderr)
+
     def test_batch_benchmark_uses_payload_sized_records_for_fixed_spsc(self) -> None:
         completed = subprocess.run(
             [

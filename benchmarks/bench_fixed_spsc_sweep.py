@@ -47,7 +47,7 @@ def main() -> None:
         asdict(
             _bench_mode(
                 "fast_multiprocessing.FixedSpscQueue",
-                lambda capacity, slot_size, payload_size: FixedSpscQueue(
+                lambda capacity, slot_size, payload_size, producer_claim_limit: FixedSpscQueue(
                     capacity=capacity,
                     record_size=payload_size,
                 ),
@@ -57,6 +57,7 @@ def main() -> None:
                 batch_size,
                 capacity,
                 args.payload_size,
+                None,
             )
         )
         for capacity in capacities
