@@ -51,6 +51,12 @@ pub enum TryGetManyClaim<'a> {
     Closed,
 }
 
+pub enum TryGetManyFixedClaim<'a> {
+    Loaded(FixedClaimedMessages<'a>),
+    Empty,
+    Closed,
+}
+
 #[derive(Clone, Copy)]
 pub struct SharedBatchPayload {
     pub ptr: usize,
@@ -73,6 +79,13 @@ pub struct ClaimedSlot<'a> {
 }
 
 pub struct ClaimedMessages<'a> {
+    ring: &'a SharedRing,
+    pos: u64,
+    count: usize,
+    released: bool,
+}
+
+pub struct FixedClaimedMessages<'a> {
     ring: &'a SharedRing,
     pos: u64,
     count: usize,
@@ -814,6 +827,68 @@ impl SharedRing {
         }
     }
 
+    pub fn try_get_many_fixed_claim(&self, max_messages: usize) -> TryGetManyFixedClaim<'_> {
+        if max_messages == 0 {
+            return TryGetManyFixedClaim::Loaded(FixedClaimedMessages {
+                ring: self,
+                pos: 0,
+                count: 0,
+                released: false,
+            });
+        }
+        if self.is_closed() {
+            return TryGetManyFixedClaim::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.dequeue_pos.value.load(Ordering::Relaxed);
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - (current + 1) as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryGetManyFixedClaim::Empty;
+                }
+                if header
+                    .dequeue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                return TryGetManyFixedClaim::Loaded(FixedClaimedMessages {
+                    ring: self,
+                    pos,
+                    count: claim_count,
+                    released: false,
+                });
+            }
+        }
+    }
+
     fn header(&self) -> *mut Header {
         unsafe { header_ptr(self.base(), &self.layout) }
     }
@@ -926,6 +1001,49 @@ impl Drop for ClaimedMessages<'_> {
 }
 
 impl Drop for ClaimedMessage<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl FixedClaimedMessages<'_> {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn as_slice(&self, offset: usize) -> &[u8] {
+        assert!(
+            offset < self.count,
+            "claimed fixed message offset out of range"
+        );
+        let pos = self.pos + offset as u64;
+        let index = (pos % self.ring.layout.capacity as u64) as usize;
+        unsafe {
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, index);
+            std::slice::from_raw_parts(payload, self.ring.layout.slot_size)
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        unsafe {
+            for offset in 0..self.count {
+                let current = self.pos + offset as u64;
+                let index = (current % self.ring.layout.capacity as u64) as usize;
+                let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, index);
+                slot.sequence.store(
+                    current + self.ring.layout.capacity as u64,
+                    Ordering::Release,
+                );
+            }
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for FixedClaimedMessages<'_> {
     fn drop(&mut self) {
         self.release();
     }
@@ -1163,6 +1281,29 @@ mod tests {
             TryGet::Empty => panic!("expected remaining message"),
             TryGet::Closed => panic!("queue should be open"),
         }
+    }
+
+    #[test]
+    fn fixed_claimed_get_many_returns_full_slot_records_and_releases_on_drop() {
+        let ring = SharedRing::create(3, 2).expect("ring");
+        let packed = *b"aabbcc";
+        assert!(matches!(
+            unsafe { ring.try_put_many_fixed_from_ptr(packed.as_ptr(), 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let claim = match ring.try_get_many_fixed_claim(2) {
+            TryGetManyFixedClaim::Loaded(claim) => claim,
+            TryGetManyFixedClaim::Empty => panic!("expected fixed records"),
+            TryGetManyFixedClaim::Closed => panic!("queue should be open"),
+        };
+        assert_eq!(claim.len(), 2);
+        assert_eq!(claim.as_slice(0), b"aa");
+        assert_eq!(claim.as_slice(1), b"bb");
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Full));
+
+        drop(claim);
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Stored));
     }
 
     #[test]

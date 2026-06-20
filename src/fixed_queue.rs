@@ -1,5 +1,8 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::ring::{deadline, wait_once, SharedRing, TryGetMany, TryPutMany};
+use crate::ring::{
+    deadline, wait_once, FixedClaimedMessages, SharedRing, TryGetMany, TryGetManyFixedClaim,
+    TryPutMany,
+};
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyTuple, PyType};
@@ -161,11 +164,12 @@ impl FixedQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        let mut out = vec![0_u8; self.ring.slot_size()];
-        let target_addr = out.as_mut_ptr() as usize;
-        py.detach(|| self.get_many_into_count_loop(target_addr, 1, block, deadline))
+        let claim = py
+            .detach(|| self.get_many_claim_loop(1, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        Ok(PyBytes::new(py, &out).unbind())
+        let data = PyBytes::new(py, claim.as_slice(0)).unbind();
+        drop(claim);
+        Ok(data)
     }
 
     #[pyo3(signature = (max_messages, block = true, timeout = None))]
@@ -182,18 +186,15 @@ impl FixedQueue {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
-        let mut buffer = vec![0_u8; self.required_len(max_messages)?];
-        let target_addr = buffer.as_mut_ptr() as usize;
         let deadline = deadline(timeout);
-        let copied = py
-            .detach(|| self.get_many_into_count_loop(target_addr, max_messages, block, deadline))
+        let claim = py
+            .detach(|| self.get_many_claim_loop(max_messages, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        let record_size = self.ring.slot_size();
-        let mut out = Vec::with_capacity(copied);
-        for index in 0..copied {
-            let start = index * record_size;
-            out.push(PyBytes::new(py, &buffer[start..start + record_size]).unbind());
+        let mut out = Vec::with_capacity(claim.len());
+        for index in 0..claim.len() {
+            out.push(PyBytes::new(py, claim.as_slice(index)).unbind());
         }
+        drop(claim);
         Ok(out)
     }
 
@@ -433,6 +434,29 @@ impl FixedQueue {
             }
         }
         Ok(count)
+    }
+
+    fn get_many_claim_loop(
+        &self,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<FixedClaimedMessages<'_>, QueueState> {
+        let mut iteration: u32 = 0;
+        loop {
+            match self.ring.try_get_many_fixed_claim(max_messages) {
+                TryGetManyFixedClaim::Loaded(claim) => return Ok(claim),
+                TryGetManyFixedClaim::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedClaim::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
     }
 }
 
