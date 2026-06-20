@@ -381,6 +381,37 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["slot_size"], 8)
 
+    def test_fixed_spsc_sweep_outputs_json_records(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_fixed_spsc_sweep.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacities",
+                "8,16",
+                "--batch-sizes",
+                "4,8",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 4)
+        self.assertEqual(
+            {(record["capacity"], record["batch_size"]) for record in records},
+            {(8, 4), (8, 8), (16, 4), (16, 8)},
+        )
+        for record in records:
+            self.assertEqual(record["queue"], "fast_multiprocessing.FixedSpscQueue")
+            self.assertEqual(record["mode"], "batch_from_fixed_into_count_unchecked")
+            self.assertEqual(record["slot_size"], 8)
+            self.assertGreater(record["messages_per_second"], 0.0)
+
 
 if __name__ == "__main__":
     unittest.main()
