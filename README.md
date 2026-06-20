@@ -30,3 +30,23 @@ Run all correctness tests:
 python3 -m unittest discover -s tests -p 'test*.py' -v
 cargo test -- --nocapture
 ```
+
+## Local Performance Evidence
+
+Generate the local baseline JSON:
+
+```bash
+python3 benchmarks/bench_queues.py --messages 10000 --payload-size 64 --capacity 1024 --slot-size 1024 --topology spsc --json-only > benchmarks/results/local-baseline.json
+```
+
+Inspect relative throughput:
+
+```bash
+python3 - <<'PY'
+import json
+from pathlib import Path
+records = json.loads(Path("benchmarks/results/local-baseline.json").read_text())
+for record in records:
+    print(record["queue"], int(record["messages_per_second"]), "msgs/s", round(record["mib_per_second"], 2), "MiB/s")
+PY
+```
