@@ -54,3 +54,5 @@ PY
 ## Current Milestone Status
 
 The first Rust shared-memory queue milestone passes correctness tests and beats `torch.multiprocessing.Queue` in `benchmarks/results/local-baseline.json`. The current recorded SPSC 64-byte workload uses Torch `2.12.1` and measures `fast_multiprocessing.Queue` at about 1.88x the Torch queue throughput.
+
+Sequential topology runs in `benchmarks/results/local-spsc-64b.json`, `benchmarks/results/local-mpsc-64b.json`, and `benchmarks/results/local-mpmc-64b.json` show the fast queue ahead of Torch for 64-byte messages across SPSC, MPSC, and MPMC workloads. On this machine, the recorded ratios are about 2.53x, 3.57x, and 3.20x respectively.
