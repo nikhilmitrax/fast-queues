@@ -522,6 +522,70 @@ impl SpscRing {
         }
     }
 
+    pub unsafe fn try_get_many_into_ptr_with_lengths(
+        &self,
+        target: *mut u8,
+        target_stride: usize,
+        lengths: *mut usize,
+        max_messages: usize,
+    ) -> TryGetMany {
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let available = self.available_for_get(dequeue_pos, max_messages);
+            if available == 0 {
+                return TryGetMany::Empty;
+            }
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(available).min(self.layout.capacity);
+            let check_payload_size = target_stride < self.layout.slot_size;
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = dequeue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                if check_payload_size && slot.len.load(Ordering::Relaxed) as usize > target_stride {
+                    if claim_count == 0 {
+                        return TryGetMany::PayloadTooLarge(
+                            slot.len.load(Ordering::Relaxed) as usize
+                        );
+                    }
+                    break;
+                }
+                claim_count += 1;
+            }
+
+            if claim_count == 0 {
+                return TryGetMany::Empty;
+            }
+            for offset in 0..claim_count {
+                let current = dequeue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let len = slot.len.load(Ordering::Relaxed) as usize;
+                lengths.add(offset).write(len);
+                if len > 0 {
+                    let payload = payload_ptr(self.base(), &self.layout, index);
+                    std::ptr::copy_nonoverlapping(payload, target.add(offset * target_stride), len);
+                }
+                slot.sequence.store(current + capacity, Ordering::Release);
+            }
+
+            let next_pos = dequeue_pos + claim_count as u64;
+            self.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryGetMany::Loaded(claim_count)
+        }
+    }
+
     pub unsafe fn try_get_many_fixed_into_ptr_unchecked(
         &self,
         target: *mut u8,
@@ -1231,6 +1295,52 @@ mod tests {
             TryGetMany::Empty
         ));
         assert_eq!(ring.test_enqueue_refresh_count(), 2);
+    }
+
+    #[test]
+    fn spsc_get_many_into_with_lengths_batches_payloads_and_lengths() {
+        let ring = SpscRing::create(4, 4).expect("ring");
+        let first = *b"a";
+        let second = *b"bb";
+        let third = *b"ccc";
+        let payloads = [
+            SpscBatchPayload {
+                ptr: first.as_ptr() as usize,
+                len: 1,
+            },
+            SpscBatchPayload {
+                ptr: second.as_ptr() as usize,
+                len: 2,
+            },
+            SpscBatchPayload {
+                ptr: third.as_ptr() as usize,
+                len: 3,
+            },
+        ];
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_payloads(payloads.as_ptr(), payloads.len()) },
+            TryPutMany::Stored(3)
+        ));
+
+        let mut target = [0_u8; 12];
+        let mut lengths = [0_usize; 3];
+        assert!(matches!(
+            unsafe {
+                ring.try_get_many_into_ptr_with_lengths(
+                    target.as_mut_ptr(),
+                    4,
+                    lengths.as_mut_ptr(),
+                    3,
+                )
+            },
+            TryGetMany::Loaded(3)
+        ));
+
+        assert_eq!(&lengths, &[1, 2, 3]);
+        assert_eq!(&target[..4], b"a\0\0\0");
+        assert_eq!(&target[4..8], b"bb\0\0");
+        assert_eq!(&target[8..], b"ccc\0");
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
     }
 
     #[test]
