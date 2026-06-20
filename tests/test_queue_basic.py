@@ -64,6 +64,28 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"abc")
         q.close()
 
+    def test_get_many_fixed_into_count_unchecked_copies_fixed_records(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
+        buffer = bytearray(4)
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        q.close()
+
+    def test_get_many_fixed_into_count_unchecked_rejects_invalid_inputs(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.get_many_fixed_into_count_unchecked(bytearray(), 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 9 exceeds slot_size 8"):
+            q.get_many_fixed_into_count_unchecked(bytearray(9), 9, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.get_many_fixed_into_count_unchecked(bytearray(3), 2, 2)
+        q.close()
+
     def test_get_many_into_rejects_small_buffer_without_consuming_message(self) -> None:
         q = Queue(capacity=4, slot_size=4)
         q.put(b"abc")
@@ -337,6 +359,28 @@ class SpscQueueBasicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "payload length 3 exceeds packed payload_size 2"):
             q.get_many_into_packed_count(bytearray(2), 2, 1)
         self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_get_many_fixed_into_count_unchecked_copies_fixed_records(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
+        buffer = bytearray(4)
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        q.close()
+
+    def test_get_many_fixed_into_count_unchecked_rejects_invalid_inputs(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.get_many_fixed_into_count_unchecked(bytearray(), 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 9 exceeds slot_size 8"):
+            q.get_many_fixed_into_count_unchecked(bytearray(9), 9, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.get_many_fixed_into_count_unchecked(bytearray(3), 2, 2)
         q.close()
 
     def test_batch_operations_reject_invalid_inputs_without_consuming(self) -> None:

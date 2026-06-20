@@ -344,6 +344,71 @@ impl SpscRing {
         }
     }
 
+    pub unsafe fn try_get_many_fixed_into_ptr_unchecked(
+        &self,
+        target: *mut u8,
+        payload_size: usize,
+        max_messages: usize,
+    ) -> TryGetMany {
+        assert!(
+            payload_size <= self.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = dequeue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - (current + 1) as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryGetMany::Empty;
+            }
+            for offset in 0..claim_count {
+                let current = dequeue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                if payload_size > 0 {
+                    let payload = payload_ptr(self.base(), &self.layout, index);
+                    std::ptr::copy_nonoverlapping(
+                        payload,
+                        target.add(offset * payload_size),
+                        payload_size,
+                    );
+                }
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                slot.sequence.store(current + capacity, Ordering::Release);
+            }
+
+            let next_pos = dequeue_pos + claim_count as u64;
+            self.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryGetMany::Loaded(claim_count)
+        }
+    }
+
     fn header(&self) -> *mut Header {
         unsafe { header_ptr(self.base(), &self.layout) }
     }
@@ -500,6 +565,28 @@ mod tests {
         assert!(matches!(loaded, TryGetMany::Loaded(2)));
         assert_eq!(&buffer[..4], b"aa\0\0");
         assert_eq!(&buffer[4..], b"bb\0\0");
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn spsc_bulk_fixed_get_into_ptr_unchecked_copies_fixed_records() {
+        let ring = SpscRing::create(4, 4).expect("ring");
+        let packed = *b"aabbcc";
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 3) },
+            TryPutMany::Stored(3)
+        ));
+        let mut buffer = [0_u8; 4];
+
+        let loaded =
+            unsafe { ring.try_get_many_fixed_into_ptr_unchecked(buffer.as_mut_ptr(), 2, 2) };
+        assert!(matches!(loaded, TryGetMany::Loaded(2)));
+        assert_eq!(&buffer, b"aabb");
 
         match ring.try_get() {
             TryGet::Loaded(data) => assert_eq!(data, b"cc"),

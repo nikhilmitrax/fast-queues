@@ -471,6 +471,61 @@ impl Queue {
         .map_err(|state| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
+    pub fn get_many_fixed_into_count_unchecked(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if payload_size > self.ring.slot_size() {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                payload_size,
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = payload_size
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let deadline = deadline(timeout);
+        let target_addr = buffer.buf_ptr() as usize;
+        py.detach(|| {
+            self.get_many_fixed_into_count_unchecked_loop(
+                target_addr,
+                payload_size,
+                max_messages,
+                block,
+                deadline,
+            )
+        })
+        .map_err(|state| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (buffer, block = true, timeout = None))]
     pub fn get_into(
         &self,
@@ -670,6 +725,50 @@ impl Queue {
                         len,
                         payload_size: target_stride,
                     });
+                }
+                TryGetMany::Closed if count > 0 => return Ok(count),
+                TryGetMany::Closed => return Err(QueueState::Closed),
+                TryGetMany::Empty if count > 0 => return Ok(count),
+                TryGetMany::Empty if !block => return Err(QueueState::Empty),
+                TryGetMany::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(count)
+    }
+
+    fn get_many_fixed_into_count_unchecked_loop(
+        &self,
+        target_addr: usize,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut count = 0;
+        let mut iteration: u32 = 0;
+        while count < max_messages {
+            let target = (target_addr + count * payload_size) as *mut u8;
+            match unsafe {
+                self.ring.try_get_many_fixed_into_ptr_unchecked(
+                    target,
+                    payload_size,
+                    max_messages - count,
+                )
+            } {
+                TryGetMany::Loaded(0) => return Ok(count),
+                TryGetMany::Loaded(loaded) => {
+                    count += loaded;
+                    iteration = 0;
+                }
+                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
+                TryGetMany::PayloadTooLarge(len) => {
+                    return Err(QueueState::PayloadTooLarge { len, payload_size });
                 }
                 TryGetMany::Closed if count > 0 => return Ok(count),
                 TryGetMany::Closed => return Err(QueueState::Closed),

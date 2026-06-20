@@ -136,6 +136,26 @@ def _batch_packed_into_count_consumer(
         remaining -= copied
 
 
+def _batch_fixed_into_count_unchecked_consumer(
+    q,
+    count: int,
+    batch_size: int,
+    payload_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = bytearray(batch_size * payload_size)
+    remaining = count
+    while remaining:
+        copied = q.get_many_fixed_into_count_unchecked(
+            buffer,
+            payload_size,
+            min(batch_size, remaining),
+        )
+        remaining -= copied
+
+
 def _bench_mode(
     queue_name: str,
     queue_factory,
@@ -200,6 +220,15 @@ def _bench_mode(
             target=_batch_packed_into_count_consumer,
             args=(q, messages, batch_size, payload_size, start_event, ready_q),
         )
+    elif mode == "batch_from_fixed_into_count_unchecked":
+        producer = ctx.Process(
+            target=_batch_from_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_fixed_into_count_unchecked_consumer,
+            args=(q, messages, batch_size, payload_size, start_event, ready_q),
+        )
     else:
         raise ValueError(f"unknown mode {mode}")
 
@@ -256,6 +285,7 @@ def main() -> None:
             "batch_into_count",
             "batch_from_into_count",
             "batch_from_packed_into_count",
+            "batch_from_fixed_into_count_unchecked",
         ],
         default="all",
     )
@@ -281,6 +311,7 @@ def main() -> None:
         "batch_into_count",
         "batch_from_into_count",
         "batch_from_packed_into_count",
+        "batch_from_fixed_into_count_unchecked",
     ]
     if args.mode != "all":
         modes = [args.mode]
