@@ -17,6 +17,18 @@ pub enum SpscTryGetClaim<'a> {
     Closed,
 }
 
+pub enum SpscTryGetManyClaim<'a> {
+    Loaded(SpscClaimedMessages<'a>),
+    Empty,
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+pub struct SpscBatchPayload {
+    pub ptr: usize,
+    pub len: usize,
+}
+
 pub struct SpscClaimedSlot<'a> {
     ring: &'a SpscRing,
     index: usize,
@@ -29,6 +41,13 @@ pub struct SpscClaimedMessage<'a> {
     index: usize,
     pos: u64,
     len: usize,
+    released: bool,
+}
+
+pub struct SpscClaimedMessages<'a> {
+    ring: &'a SpscRing,
+    pos: u64,
+    count: usize,
     released: bool,
 }
 
@@ -199,6 +218,78 @@ impl SpscRing {
         }
     }
 
+    pub unsafe fn try_put_many_from_payloads(
+        &self,
+        payloads: *const SpscBatchPayload,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        unsafe {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            if self.layout.capacity == 1 {
+                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
+                    return TryPutMany::Full;
+                }
+            }
+
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = enqueue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - current as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryPutMany::Full;
+            }
+            for offset in 0..claim_count {
+                let current = enqueue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let payload = payloads.add(offset).read();
+                assert!(
+                    payload.len <= self.layout.slot_size,
+                    "payload exceeds slot_size"
+                );
+                if payload.len > 0 {
+                    std::ptr::copy_nonoverlapping(
+                        payload.ptr as *const u8,
+                        payload_ptr(self.base(), &self.layout, index),
+                        payload.len,
+                    );
+                }
+                slot.len.store(payload.len as u32, Ordering::Relaxed);
+                slot.sequence.store(current + 1, Ordering::Release);
+            }
+
+            let next_pos = enqueue_pos + claim_count as u64;
+            self.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .enqueue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryPutMany::Stored(claim_count)
+        }
+    }
+
     pub fn try_claim_put(&self) -> SpscTryPutClaim<'_> {
         if self.is_closed() {
             return SpscTryPutClaim::Closed;
@@ -270,6 +361,51 @@ impl SpscRing {
                 index,
                 pos: dequeue_pos,
                 len,
+                released: false,
+            })
+        }
+    }
+
+    pub fn try_get_many_claim(&self, max_messages: usize) -> SpscTryGetManyClaim<'_> {
+        if max_messages == 0 {
+            return SpscTryGetManyClaim::Loaded(SpscClaimedMessages {
+                ring: self,
+                pos: self.dequeue_pos.load(Ordering::Relaxed),
+                count: 0,
+                released: false,
+            });
+        }
+        if self.is_closed() {
+            return SpscTryGetManyClaim::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = dequeue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - (current + 1) as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return SpscTryGetManyClaim::Empty;
+            }
+            SpscTryGetManyClaim::Loaded(SpscClaimedMessages {
+                ring: self,
+                pos: dequeue_pos,
+                count: claim_count,
                 released: false,
             })
         }
@@ -490,6 +626,54 @@ impl SpscClaimedMessage<'_> {
     }
 }
 
+impl SpscClaimedMessages<'_> {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn as_slice(&self, offset: usize) -> &[u8] {
+        assert!(offset < self.count, "claimed message offset out of range");
+        let pos = self.pos + offset as u64;
+        let index = (pos % self.ring.layout.capacity as u64) as usize;
+        unsafe {
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, index);
+            let len = slot.len.load(Ordering::Relaxed) as usize;
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, index);
+            std::slice::from_raw_parts(payload, len)
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        unsafe {
+            for offset in 0..self.count {
+                let current = self.pos + offset as u64;
+                let index = (current % self.ring.layout.capacity as u64) as usize;
+                let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, index);
+                slot.sequence.store(
+                    current + self.ring.layout.capacity as u64,
+                    Ordering::Release,
+                );
+            }
+            let next_pos = self.pos + self.count as u64;
+            self.ring.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.ring.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for SpscClaimedMessages<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
 impl Drop for SpscClaimedMessage<'_> {
     fn drop(&mut self) {
         self.release();
@@ -591,6 +775,82 @@ mod tests {
         match ring.try_get() {
             TryGet::Loaded(data) => assert_eq!(data, b"cc"),
             TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn spsc_bulk_put_from_payloads_preserves_variable_lengths() {
+        let ring = SpscRing::create(4, 4).expect("ring");
+        let first = *b"a";
+        let second = *b"bb";
+        let third = *b"ccc";
+        let payloads = [
+            SpscBatchPayload {
+                ptr: first.as_ptr() as usize,
+                len: 1,
+            },
+            SpscBatchPayload {
+                ptr: second.as_ptr() as usize,
+                len: 2,
+            },
+            SpscBatchPayload {
+                ptr: third.as_ptr() as usize,
+                len: 3,
+            },
+        ];
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_payloads(payloads.as_ptr(), payloads.len()) },
+            TryPutMany::Stored(3)
+        ));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"a"),
+            TryGet::Empty => panic!("expected first message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bb"),
+            TryGet::Empty => panic!("expected second message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"ccc"),
+            TryGet::Empty => panic!("expected third message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn spsc_claimed_get_many_releases_records_together() {
+        let ring = SpscRing::create(3, 4).expect("ring");
+        let payloads = *b"aabbcc";
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(payloads.as_ptr(), 2, 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let claim = match ring.try_get_many_claim(2) {
+            SpscTryGetManyClaim::Loaded(claim) => claim,
+            SpscTryGetManyClaim::Empty => panic!("expected messages"),
+            SpscTryGetManyClaim::Closed => panic!("queue should be open"),
+        };
+        assert_eq!(claim.len(), 2);
+        assert_eq!(claim.as_slice(0), b"aa");
+        assert_eq!(claim.as_slice(1), b"bb");
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Full));
+
+        drop(claim);
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Stored));
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"dd"),
+            TryGet::Empty => panic!("expected replacement message"),
             TryGet::Closed => panic!("queue should be open"),
         }
     }
