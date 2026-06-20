@@ -222,18 +222,18 @@ impl SharedRing {
                     continue;
                 }
 
+                copy_packed_records_into_slots(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    source,
+                    payload_size,
+                    claim_count,
+                );
                 for offset in 0..claim_count {
                     let current = pos + offset as u64;
                     let index = (current % capacity) as usize;
                     let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-                    if payload_size > 0 {
-                        let payload = payload_ptr(self.base(), &self.layout, index);
-                        std::ptr::copy_nonoverlapping(
-                            source.add(offset * payload_size),
-                            payload,
-                            payload_size,
-                        );
-                    }
                     slot.len.store(payload_size as u32, Ordering::Relaxed);
                     slot.sequence.store(current + 1, Ordering::Release);
                 }
@@ -542,17 +542,17 @@ impl SharedRing {
                     continue;
                 }
 
+                copy_packed_records_from_slots_unchecked(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    target,
+                    payload_size,
+                    claim_count,
+                );
                 for offset in 0..claim_count {
                     let current = pos + offset as u64;
                     let index = (current % capacity) as usize;
-                    if payload_size > 0 {
-                        let payload = payload_ptr(self.base(), &self.layout, index);
-                        std::ptr::copy_nonoverlapping(
-                            payload,
-                            target.add(offset * payload_size),
-                            payload_size,
-                        );
-                    }
                     let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
                     slot.sequence.store(current + capacity, Ordering::Release);
                 }
@@ -775,6 +775,90 @@ impl Drop for ClaimedMessages<'_> {
 impl Drop for ClaimedMessage<'_> {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+unsafe fn copy_packed_records_into_slots(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    source: *const u8,
+    payload_size: usize,
+    count: usize,
+) {
+    if payload_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        if payload_size == layout.slot_size {
+            let start_index = (start_pos % layout.capacity as u64) as usize;
+            let first_count = count.min(layout.capacity - start_index);
+            let first_bytes = first_count * payload_size;
+            std::ptr::copy_nonoverlapping(
+                source,
+                payload_ptr(base, layout, start_index),
+                first_bytes,
+            );
+            let second_count = count - first_count;
+            if second_count > 0 {
+                std::ptr::copy_nonoverlapping(
+                    source.add(first_bytes),
+                    payload_ptr(base, layout, 0),
+                    second_count * payload_size,
+                );
+            }
+            return;
+        }
+        for offset in 0..count {
+            let index = ((start_pos + offset as u64) % layout.capacity as u64) as usize;
+            std::ptr::copy_nonoverlapping(
+                source.add(offset * payload_size),
+                payload_ptr(base, layout, index),
+                payload_size,
+            );
+        }
+    }
+}
+
+unsafe fn copy_packed_records_from_slots_unchecked(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    target: *mut u8,
+    payload_size: usize,
+    count: usize,
+) {
+    if payload_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        if payload_size == layout.slot_size {
+            let start_index = (start_pos % layout.capacity as u64) as usize;
+            let first_count = count.min(layout.capacity - start_index);
+            let first_bytes = first_count * payload_size;
+            std::ptr::copy_nonoverlapping(
+                payload_ptr(base, layout, start_index),
+                target,
+                first_bytes,
+            );
+            let second_count = count - first_count;
+            if second_count > 0 {
+                std::ptr::copy_nonoverlapping(
+                    payload_ptr(base, layout, 0),
+                    target.add(first_bytes),
+                    second_count * payload_size,
+                );
+            }
+            return;
+        }
+        for offset in 0..count {
+            let index = ((start_pos + offset as u64) % layout.capacity as u64) as usize;
+            std::ptr::copy_nonoverlapping(
+                payload_ptr(base, layout, index),
+                target.add(offset * payload_size),
+                payload_size,
+            );
+        }
     }
 }
 
