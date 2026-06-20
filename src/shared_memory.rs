@@ -150,7 +150,7 @@ fn unique_name() -> Result<CString, String> {
         (nanos & 0xffff_ffff) as u32,
         (counter & 0xffff) as u16
     ))
-        .map_err(|_| "generated shared memory name contains nul byte".to_string())
+    .map_err(|_| "generated shared memory name contains nul byte".to_string())
 }
 
 #[cfg(test)]

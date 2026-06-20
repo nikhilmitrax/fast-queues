@@ -4,6 +4,10 @@ use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::{Duration, Instant};
 
+const WAIT_SPIN_ITERATIONS: u32 = 64;
+const WAIT_YIELD_ITERATIONS: u32 = 128;
+const WAIT_PARK: Duration = Duration::from_micros(1);
+
 pub enum TryPut {
     Stored,
     Full,
@@ -38,13 +42,20 @@ impl SharedRing {
         let layout = Layout::new(capacity, slot_size)?;
         let memory = SharedMemory::open(name, layout.total_len)?;
         unsafe {
-            validate_header(&*header_ptr(memory.as_mut_slice().as_mut_ptr(), &layout), &layout)?;
+            validate_header(
+                &*header_ptr(memory.as_mut_slice().as_mut_ptr(), &layout),
+                &layout,
+            )?;
         }
         Ok(Self { memory, layout })
     }
 
     pub fn descriptor(&self) -> (&str, usize, usize) {
-        (self.memory.name(), self.layout.capacity, self.layout.slot_size)
+        (
+            self.memory.name(),
+            self.layout.capacity,
+            self.layout.slot_size,
+        )
     }
 
     pub fn capacity(&self) -> usize {
@@ -159,15 +170,25 @@ impl SharedRing {
 }
 
 pub fn wait_once(iteration: u32) {
-    if iteration < 64 {
+    if iteration < WAIT_SPIN_ITERATIONS {
         std::hint::spin_loop();
-    } else if iteration < 128 {
+    } else if iteration < WAIT_YIELD_ITERATIONS {
         thread::yield_now();
     } else {
-        thread::sleep(Duration::from_micros(50));
+        thread::sleep(WAIT_PARK);
     }
 }
 
 pub fn deadline(timeout: Option<f64>) -> Option<Instant> {
     timeout.map(|seconds| Instant::now() + Duration::from_secs_f64(seconds.max(0.0)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wait_strategy_uses_low_latency_park_bucket() {
+        assert!(WAIT_PARK <= Duration::from_micros(5));
+    }
 }

@@ -76,12 +76,7 @@ impl Queue {
     }
 
     #[pyo3(signature = (block = true, timeout = None))]
-    pub fn get(
-        &self,
-        py: Python<'_>,
-        block: bool,
-        timeout: Option<f64>,
-    ) -> PyResult<Vec<u8>> {
+    pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Vec<u8>> {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
