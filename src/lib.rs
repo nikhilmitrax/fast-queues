@@ -1,5 +1,7 @@
 mod error;
+mod layout;
 mod queue;
+mod ring;
 mod shared_memory;
 
 use pyo3::prelude::*;

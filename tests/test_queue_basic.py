@@ -55,6 +55,16 @@ class QueueBasicTests(unittest.TestCase):
         self.assertTrue(q.empty())
         q.close()
 
+    def test_ring_wraparound_preserves_fifo_order(self) -> None:
+        q = Queue(capacity=2, slot_size=16)
+        q.put(b"a")
+        q.put(b"b")
+        self.assertEqual(q.get(), b"a")
+        q.put(b"c")
+        self.assertEqual(q.get(), b"b")
+        self.assertEqual(q.get(), b"c")
+        q.close()
+
 
 if __name__ == "__main__":
     unittest.main()

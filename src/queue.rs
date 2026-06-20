@@ -1,15 +1,12 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
+use crate::ring::{deadline, wait_once, SharedRing, TryGet, TryPut};
 use pyo3::prelude::*;
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::Arc;
+use std::time::Instant;
 
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct Queue {
-    capacity: usize,
-    slot_size: usize,
-    closed: AtomicBool,
-    items: Mutex<VecDeque<Vec<u8>>>,
+    ring: Arc<SharedRing>,
 }
 
 #[pymethods]
@@ -17,28 +14,20 @@ impl Queue {
     #[new]
     #[pyo3(signature = (capacity = 4096, slot_size = 4096))]
     pub fn new(capacity: usize, slot_size: usize) -> PyResult<Self> {
-        if capacity == 0 {
-            return Err(value_error("capacity must be greater than 0"));
-        }
-        if slot_size == 0 {
-            return Err(value_error("slot_size must be greater than 0"));
-        }
+        let ring = SharedRing::create(capacity, slot_size).map_err(runtime_error)?;
         Ok(Self {
-            capacity,
-            slot_size,
-            closed: AtomicBool::new(false),
-            items: Mutex::new(VecDeque::with_capacity(capacity)),
+            ring: Arc::new(ring),
         })
     }
 
     #[getter]
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.ring.capacity()
     }
 
     #[getter]
     pub fn slot_size(&self) -> usize {
-        self.slot_size
+        self.ring.slot_size()
     }
 
     #[pyo3(signature = (data, block = true, timeout = None))]
@@ -49,26 +38,19 @@ impl Queue {
         block: bool,
         timeout: Option<f64>,
     ) -> PyResult<()> {
-        self.ensure_open()?;
-        if data.len() > self.slot_size {
+        if data.len() > self.ring.slot_size() {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
                 data.len(),
-                self.slot_size
+                self.ring.slot_size()
             )));
         }
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|_| runtime_error("queue lock poisoned"))?;
-        if items.len() == self.capacity {
-            return Err(queue_full(py));
-        }
-        items.push_back(data.to_vec());
-        Ok(())
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_loop(data, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
     }
 
     #[pyo3(signature = (block = true, timeout = None))]
@@ -78,48 +60,86 @@ impl Queue {
         block: bool,
         timeout: Option<f64>,
     ) -> PyResult<Vec<u8>> {
-        self.ensure_open()?;
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
-        let mut items = self
-            .items
-            .lock()
-            .map_err(|_| runtime_error("queue lock poisoned"))?;
-        match items.pop_front() {
-            Some(data) => Ok(data),
-            None => Err(queue_empty(py)),
-        }
+        let deadline = deadline(timeout);
+        py.detach(|| self.get_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))
     }
 
-    pub fn qsize(&self) -> PyResult<usize> {
-        self.ensure_open()?;
-        let items = self
-            .items
-            .lock()
-            .map_err(|_| runtime_error("queue lock poisoned"))?;
-        Ok(items.len())
+    pub fn qsize(&self) -> usize {
+        self.ring.qsize()
     }
 
-    pub fn empty(&self) -> PyResult<bool> {
-        Ok(self.qsize()? == 0)
+    pub fn empty(&self) -> bool {
+        self.ring.qsize() == 0
     }
 
-    pub fn full(&self) -> PyResult<bool> {
-        Ok(self.qsize()? == self.capacity)
+    pub fn full(&self) -> bool {
+        self.ring.qsize() == self.ring.capacity()
     }
 
     pub fn close(&self) {
-        self.closed.store(true, Ordering::Release);
+        self.ring.close();
     }
 }
 
 impl Queue {
-    fn ensure_open(&self) -> PyResult<()> {
-        if self.closed.load(Ordering::Acquire) {
-            Err(runtime_error("queue is closed"))
-        } else {
-            Ok(())
+    fn put_loop(
+        &self,
+        data: &[u8],
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_put(data) {
+                TryPut::Stored => return Ok(()),
+                TryPut::Closed => return Err(QueueState::Closed),
+                TryPut::Full if !block => return Err(QueueState::Full),
+                TryPut::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_loop(&self, block: bool, deadline: Option<Instant>) -> Result<Vec<u8>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_get() {
+                TryGet::Loaded(data) => return Ok(data),
+                TryGet::Closed => return Err(QueueState::Closed),
+                TryGet::Empty if !block => return Err(QueueState::Empty),
+                TryGet::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
+enum QueueState {
+    Empty,
+    Full,
+    Closed,
+}
+
+impl QueueState {
+    fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        match self {
+            QueueState::Empty => queue_empty(py),
+            QueueState::Full => queue_full(py),
+            QueueState::Closed => runtime_error("queue is closed"),
         }
     }
 }
