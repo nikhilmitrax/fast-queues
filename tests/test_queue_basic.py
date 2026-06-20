@@ -460,6 +460,18 @@ class SpscQueueBasicTests(unittest.TestCase):
 
 
 class FixedQueueBasicTests(unittest.TestCase):
+    def test_producer_claim_limit_is_optional_and_validated(self) -> None:
+        q = FixedQueue(capacity=2, record_size=4)
+        self.assertIsNone(q.producer_claim_limit)
+        q.close()
+
+        q = FixedQueue(capacity=2, record_size=4, producer_claim_limit=2)
+        self.assertEqual(q.producer_claim_limit, 2)
+        q.close()
+
+        with self.assertRaisesRegex(ValueError, "producer_claim_limit must be greater than 0"):
+            FixedQueue(capacity=2, record_size=4, producer_claim_limit=0)
+
     def test_put_get_fixed_records_round_trip(self) -> None:
         q = FixedQueue(capacity=2, record_size=4)
         q.put(b"aaaa")

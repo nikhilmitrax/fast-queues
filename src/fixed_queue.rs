@@ -13,6 +13,7 @@ use std::time::Instant;
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct FixedQueue {
     ring: Arc<SharedRing>,
+    producer_claim_limit: usize,
 }
 
 fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
@@ -25,36 +26,106 @@ fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
     0
 }
 
+fn normalize_producer_claim_limit(producer_claim_limit: Option<usize>) -> PyResult<usize> {
+    match producer_claim_limit {
+        Some(0) => Err(value_error("producer_claim_limit must be greater than 0")),
+        Some(limit) => Ok(limit),
+        None => Ok(usize::MAX),
+    }
+}
+
+fn optional_producer_claim_limit(producer_claim_limit: usize) -> Option<usize> {
+    if producer_claim_limit == usize::MAX {
+        None
+    } else {
+        Some(producer_claim_limit)
+    }
+}
+
+fn producer_request_size(remaining: usize, block: bool, producer_claim_limit: usize) -> usize {
+    if block {
+        remaining.min(producer_claim_limit)
+    } else {
+        remaining
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::producer_request_size;
+
+    #[test]
+    fn producer_request_size_preserves_default_blocking_batches() {
+        assert_eq!(producer_request_size(128, true, usize::MAX), 128);
+        assert_eq!(producer_request_size(4096, true, usize::MAX), 4096);
+    }
+
+    #[test]
+    fn producer_request_size_caps_blocking_batches_with_limit() {
+        assert_eq!(producer_request_size(1, true, 64), 1);
+        assert_eq!(producer_request_size(64, true, 64), 64);
+        assert_eq!(producer_request_size(128, true, 64), 64);
+        assert_eq!(producer_request_size(4096, true, 64), 64);
+    }
+
+    #[test]
+    fn producer_request_size_preserves_nonblocking_batches() {
+        assert_eq!(producer_request_size(128, false, 64), 128);
+        assert_eq!(producer_request_size(4096, false, 64), 4096);
+    }
+}
+
 #[pymethods]
 impl FixedQueue {
     #[new]
-    #[pyo3(signature = (capacity = 4096, record_size = 64))]
-    pub fn new(capacity: usize, record_size: usize) -> PyResult<Self> {
+    #[pyo3(signature = (capacity = 4096, record_size = 64, producer_claim_limit = None))]
+    pub fn new(
+        capacity: usize,
+        record_size: usize,
+        producer_claim_limit: Option<usize>,
+    ) -> PyResult<Self> {
         let ring = SharedRing::create(capacity, record_size).map_err(runtime_error)?;
+        let producer_claim_limit = normalize_producer_claim_limit(producer_claim_limit)?;
         Ok(Self {
             ring: Arc::new(ring),
+            producer_claim_limit,
         })
     }
 
     #[classmethod]
+    #[pyo3(signature = (name, capacity, record_size, producer_claim_limit = None))]
     fn _from_descriptor(
         _cls: &Bound<'_, PyType>,
         name: String,
         capacity: usize,
         record_size: usize,
+        producer_claim_limit: Option<usize>,
     ) -> PyResult<Self> {
         let ring = SharedRing::open(&name, capacity, record_size).map_err(runtime_error)?;
+        let producer_claim_limit = normalize_producer_claim_limit(producer_claim_limit)?;
         Ok(Self {
             ring: Arc::new(ring),
+            producer_claim_limit,
         })
     }
 
-    fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
+    fn __reduce__(
+        &self,
+        py: Python<'_>,
+    ) -> PyResult<(Py<PyAny>, (String, usize, usize, Option<usize>))> {
         let module = py.import("fast_multiprocessing._rust")?;
         let queue_type = module.getattr("FixedQueue")?;
         let rebuild = queue_type.getattr("_from_descriptor")?.unbind();
         let (name, capacity, record_size) = self.ring.descriptor();
-        Ok((rebuild, (name.to_string(), capacity, record_size)))
+        Ok((
+            rebuild,
+            (
+                name.to_string(),
+                capacity,
+                record_size,
+                optional_producer_claim_limit(self.producer_claim_limit),
+            ),
+        ))
     }
 
     #[getter]
@@ -70,6 +141,11 @@ impl FixedQueue {
     #[getter]
     pub fn slot_size(&self) -> usize {
         self.ring.slot_size()
+    }
+
+    #[getter]
+    pub fn producer_claim_limit(&self) -> Option<usize> {
+        optional_producer_claim_limit(self.producer_claim_limit)
     }
 
     #[pyo3(signature = (data, block = true, timeout = None))]
@@ -460,11 +536,10 @@ impl FixedQueue {
         let mut iteration: u32 = 0;
         let record_size = self.ring.slot_size();
         while written < max_messages {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, block, self.producer_claim_limit);
             let source = (source_addr + written * record_size) as *const u8;
-            match unsafe {
-                self.ring
-                    .try_put_many_fixed_from_ptr(source, max_messages - written)
-            } {
+            match unsafe { self.ring.try_put_many_fixed_from_ptr(source, request) } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
                     written += count;
@@ -494,10 +569,12 @@ impl FixedQueue {
         let mut written = 0;
         let mut iteration: u32 = 0;
         while written < max_messages {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, block, self.producer_claim_limit);
             let source_ptrs = (source_ptrs_addr + written * size_of::<usize>()) as *const usize;
             match unsafe {
                 self.ring
-                    .try_put_many_fixed_from_ptr_array(source_ptrs, max_messages - written)
+                    .try_put_many_fixed_from_ptr_array(source_ptrs, request)
             } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
@@ -529,9 +606,11 @@ impl FixedQueue {
         let mut iteration: u32 = 0;
         let source = source_addr as *const u8;
         while written < max_messages {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, block, self.producer_claim_limit);
             match unsafe {
                 self.ring
-                    .try_put_many_fixed_repeated_from_ptr(source, max_messages - written)
+                    .try_put_many_fixed_repeated_from_ptr(source, request)
             } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
