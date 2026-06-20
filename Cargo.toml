@@ -1,0 +1,13 @@
+[package]
+name = "fast-multiprocessing"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "fast_multiprocessing"
+crate-type = ["cdylib"]
+
+[dependencies]
+libc = "0.2"
+pyo3 = { version = "0.27", features = ["extension-module"] }

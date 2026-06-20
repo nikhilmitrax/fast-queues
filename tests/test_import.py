@@ -1,0 +1,15 @@
+import unittest
+
+
+class PackageImportTests(unittest.TestCase):
+    def test_queue_is_exported_from_package_root(self) -> None:
+        from fast_multiprocessing import Queue
+
+        queue = Queue(capacity=2, slot_size=16)
+        self.assertEqual(queue.capacity, 2)
+        self.assertEqual(queue.slot_size, 16)
+        queue.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
