@@ -18,6 +18,40 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(2), [b"ccc"])
         q.close()
 
+    def test_get_many_into_copies_messages_into_fixed_slots(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put_many([b"a", b"bb", b"ccc"])
+        buffer = bytearray(8)
+        lengths = q.get_many_into(buffer, 2)
+        self.assertEqual(lengths, [1, 2])
+        self.assertEqual(buffer[:4], b"a\x00\x00\x00")
+        self.assertEqual(buffer[4:8], b"bb\x00\x00")
+        lengths = q.get_many_into(buffer, 2)
+        self.assertEqual(lengths, [3])
+        self.assertEqual(buffer[:4], b"ccc\x00")
+        q.close()
+
+    def test_get_many_into_count_returns_only_message_count(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put_many([b"aaaa", b"bbbb", b"cccc"])
+        buffer = bytearray(8)
+        count = q.get_many_into_count(buffer, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer[:4], b"aaaa")
+        self.assertEqual(buffer[4:8], b"bbbb")
+        count = q.get_many_into_count(buffer, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:4], b"cccc")
+        q.close()
+
+    def test_get_many_into_rejects_small_buffer_without_consuming_message(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "buffer length 7 is smaller than required 8"):
+            q.get_many_into(bytearray(7), 2)
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
     def test_get_many_rejects_zero_max_messages(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):

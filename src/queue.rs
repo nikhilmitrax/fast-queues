@@ -26,6 +26,21 @@ impl BatchPayload {
     }
 }
 
+fn copy_claim_into_slot(
+    target: *mut u8,
+    slot_size: usize,
+    index: usize,
+    claim: &ClaimedMessage<'_>,
+) {
+    let data = claim.as_slice();
+    if data.is_empty() {
+        return;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target.add(index * slot_size), data.len());
+    }
+}
+
 #[pymethods]
 impl Queue {
     #[new]
@@ -238,6 +253,147 @@ impl Queue {
             }
         }
         Ok(out)
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<usize>> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self
+            .ring
+            .slot_size()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let deadline = deadline(timeout);
+        let mut lengths = Vec::with_capacity(max_messages);
+        let target = buffer.buf_ptr() as *mut u8;
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            if !data.is_empty() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+                }
+            }
+            lengths.push(data.len());
+            return Ok(lengths);
+        }
+
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
+        lengths.push(claim.as_slice().len());
+        drop(claim);
+
+        while lengths.len() < max_messages {
+            match self.ring.try_get_claim() {
+                TryGetClaim::Loaded(claim) => {
+                    let index = lengths.len();
+                    copy_claim_into_slot(target, self.ring.slot_size(), index, &claim);
+                    lengths.push(claim.as_slice().len());
+                    drop(claim);
+                }
+                TryGetClaim::Empty | TryGetClaim::Closed => break,
+            }
+        }
+        Ok(lengths)
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into_count(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self
+            .ring
+            .slot_size()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let deadline = deadline(timeout);
+        let target = buffer.buf_ptr() as *mut u8;
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            if !data.is_empty() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+                }
+            }
+            return Ok(1);
+        }
+
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
+        drop(claim);
+
+        let mut count = 1;
+        while count < max_messages {
+            match self.ring.try_get_claim() {
+                TryGetClaim::Loaded(claim) => {
+                    copy_claim_into_slot(target, self.ring.slot_size(), count, &claim);
+                    count += 1;
+                    drop(claim);
+                }
+                TryGetClaim::Empty | TryGetClaim::Closed => break,
+            }
+        }
+        Ok(count)
     }
 
     #[pyo3(signature = (buffer, block = true, timeout = None))]

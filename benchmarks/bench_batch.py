@@ -67,6 +67,38 @@ def _batch_consumer(
         remaining -= len(messages)
 
 
+def _batch_into_consumer(
+    q,
+    count: int,
+    batch_size: int,
+    slot_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = bytearray(batch_size * slot_size)
+    remaining = count
+    while remaining:
+        lengths = q.get_many_into(buffer, min(batch_size, remaining))
+        remaining -= len(lengths)
+
+
+def _batch_into_count_consumer(
+    q,
+    count: int,
+    batch_size: int,
+    slot_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = bytearray(batch_size * slot_size)
+    remaining = count
+    while remaining:
+        copied = q.get_many_into_count(buffer, min(batch_size, remaining))
+        remaining -= copied
+
+
 def _bench_mode(
     mode: str,
     messages: int,
@@ -92,6 +124,24 @@ def _bench_mode(
         consumer = ctx.Process(
             target=_batch_consumer,
             args=(q, messages, batch_size, start_event, ready_q),
+        )
+    elif mode == "batch_into":
+        producer = ctx.Process(
+            target=_batch_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_into_consumer,
+            args=(q, messages, batch_size, slot_size, start_event, ready_q),
+        )
+    elif mode == "batch_into_count":
+        producer = ctx.Process(
+            target=_batch_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_into_count_consumer,
+            args=(q, messages, batch_size, slot_size, start_event, ready_q),
         )
     else:
         raise ValueError(f"unknown mode {mode}")
@@ -155,7 +205,7 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for mode in ("single", "batch")
+        for mode in ("single", "batch", "batch_into", "batch_into_count")
     ]
 
     if args.json_only:

@@ -180,7 +180,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
         records = json.loads(completed.stdout)
         self.assertEqual(
             {record["mode"] for record in records},
-            {"single", "batch"},
+            {"single", "batch", "batch_into", "batch_into_count"},
         )
         for record in records:
             self.assertEqual(record["queue"], "fast_multiprocessing.Queue")
