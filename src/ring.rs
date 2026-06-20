@@ -14,6 +14,12 @@ pub enum TryPut {
     Closed,
 }
 
+pub enum TryPutMany {
+    Stored(usize),
+    Full,
+    Closed,
+}
+
 pub enum TryPutClaim<'a> {
     Claimed(ClaimedSlot<'a>),
     Full,
@@ -22,6 +28,12 @@ pub enum TryPutClaim<'a> {
 
 pub enum TryGet {
     Loaded(Vec<u8>),
+    Empty,
+    Closed,
+}
+
+pub enum TryGetMany {
+    Loaded(usize),
     Empty,
     Closed,
 }
@@ -127,6 +139,89 @@ impl SharedRing {
         TryPut::Stored
     }
 
+    pub unsafe fn try_put_many_from_ptr(
+        &self,
+        source: *const u8,
+        payload_size: usize,
+        max_messages: usize,
+    ) -> TryPutMany {
+        assert!(
+            payload_size <= self.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    if payload_size > 0 {
+                        let payload = payload_ptr(self.base(), &self.layout, index);
+                        std::ptr::copy_nonoverlapping(
+                            source.add(offset * payload_size),
+                            payload,
+                            payload_size,
+                        );
+                    }
+                    slot.len.store(payload_size as u32, Ordering::Relaxed);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
     pub fn try_claim_put(&self) -> TryPutClaim<'_> {
         if self.is_closed() {
             return TryPutClaim::Closed;
@@ -201,6 +296,82 @@ impl SharedRing {
                 } else {
                     std::hint::spin_loop();
                 }
+            }
+        }
+    }
+
+    pub unsafe fn try_get_many_into_ptr(
+        &self,
+        target: *mut u8,
+        target_stride: usize,
+        max_messages: usize,
+    ) -> TryGetMany {
+        assert!(
+            target_stride >= self.layout.slot_size,
+            "target stride must fit slot_size"
+        );
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.dequeue_pos.value.load(Ordering::Relaxed);
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - (current + 1) as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryGetMany::Empty;
+                }
+                if header
+                    .dequeue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let len = slot.len.load(Ordering::Relaxed) as usize;
+                    if len > 0 {
+                        let payload = payload_ptr(self.base(), &self.layout, index);
+                        std::ptr::copy_nonoverlapping(
+                            payload,
+                            target.add(offset * target_stride),
+                            len,
+                        );
+                    }
+                    slot.sequence.store(current + capacity, Ordering::Release);
+                }
+                return TryGetMany::Loaded(claim_count);
             }
         }
     }
@@ -374,6 +545,51 @@ mod tests {
         match ring.try_get() {
             TryGet::Loaded(data) => assert_eq!(data, b"abc"),
             TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn bulk_put_from_ptr_preserves_fifo_order() {
+        let ring = SharedRing::create(4, 4).expect("ring");
+        let packed = *b"aabbcc";
+
+        let stored = unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 3) };
+        assert!(matches!(stored, TryPutMany::Stored(3)));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aa"),
+            TryGet::Empty => panic!("expected first message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bb"),
+            TryGet::Empty => panic!("expected second message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected third message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn bulk_get_into_ptr_drains_ready_messages_and_keeps_remaining_fifo() {
+        let ring = SharedRing::create(4, 4).expect("ring");
+        assert!(matches!(ring.try_put(b"aa"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"bb"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"cc"), TryPut::Stored));
+        let mut buffer = [0_u8; 8];
+
+        let loaded = unsafe { ring.try_get_many_into_ptr(buffer.as_mut_ptr(), 4, 2) };
+        assert!(matches!(loaded, TryGetMany::Loaded(2)));
+        assert_eq!(&buffer[..4], b"aa\0\0");
+        assert_eq!(&buffer[4..], b"bb\0\0");
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
             TryGet::Closed => panic!("queue should be open"),
         }
     }

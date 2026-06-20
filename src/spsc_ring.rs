@@ -1,7 +1,7 @@
 use crate::layout::{header_ptr, payload_ptr, slot_meta_ptr, validate_header, Header, Layout};
 #[cfg(test)]
 use crate::ring::TryGet;
-use crate::ring::TryPut;
+use crate::ring::{TryGetMany, TryPut, TryPutMany};
 use crate::shared_memory::SharedMemory;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -126,6 +126,79 @@ impl SpscRing {
         TryPut::Stored
     }
 
+    pub unsafe fn try_put_many_from_ptr(
+        &self,
+        source: *const u8,
+        payload_size: usize,
+        max_messages: usize,
+    ) -> TryPutMany {
+        assert!(
+            payload_size <= self.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        unsafe {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            if self.layout.capacity == 1 {
+                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
+                    return TryPutMany::Full;
+                }
+            }
+
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = enqueue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - current as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryPutMany::Full;
+            }
+            for offset in 0..claim_count {
+                let current = enqueue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                if payload_size > 0 {
+                    let payload = payload_ptr(self.base(), &self.layout, index);
+                    std::ptr::copy_nonoverlapping(
+                        source.add(offset * payload_size),
+                        payload,
+                        payload_size,
+                    );
+                }
+                slot.len.store(payload_size as u32, Ordering::Relaxed);
+                slot.sequence.store(current + 1, Ordering::Release);
+            }
+
+            let next_pos = enqueue_pos + claim_count as u64;
+            self.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .enqueue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryPutMany::Stored(claim_count)
+        }
+    }
+
     pub fn try_claim_put(&self) -> SpscTryPutClaim<'_> {
         if self.is_closed() {
             return SpscTryPutClaim::Closed;
@@ -199,6 +272,68 @@ impl SpscRing {
                 len,
                 released: false,
             })
+        }
+    }
+
+    pub unsafe fn try_get_many_into_ptr(
+        &self,
+        target: *mut u8,
+        target_stride: usize,
+        max_messages: usize,
+    ) -> TryGetMany {
+        assert!(
+            target_stride >= self.layout.slot_size,
+            "target stride must fit slot_size"
+        );
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = dequeue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - (current + 1) as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryGetMany::Empty;
+            }
+            for offset in 0..claim_count {
+                let current = dequeue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let len = slot.len.load(Ordering::Relaxed) as usize;
+                if len > 0 {
+                    let payload = payload_ptr(self.base(), &self.layout, index);
+                    std::ptr::copy_nonoverlapping(payload, target.add(offset * target_stride), len);
+                }
+                slot.sequence.store(current + capacity, Ordering::Release);
+            }
+
+            let next_pos = dequeue_pos + claim_count as u64;
+            self.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryGetMany::Loaded(claim_count)
         }
     }
 
@@ -319,5 +454,50 @@ mod tests {
             TryGet::Closed => panic!("queue should be open"),
         }
         assert!(matches!(ring.try_get(), TryGet::Empty));
+    }
+
+    #[test]
+    fn spsc_bulk_put_from_ptr_preserves_fifo_order() {
+        let ring = SpscRing::create(4, 4).expect("ring");
+        let packed = *b"aabbcc";
+
+        let stored = unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 2, 3) };
+        assert!(matches!(stored, TryPutMany::Stored(3)));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aa"),
+            TryGet::Empty => panic!("expected first message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bb"),
+            TryGet::Empty => panic!("expected second message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected third message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn spsc_bulk_get_into_ptr_drains_ready_messages_and_keeps_remaining_fifo() {
+        let ring = SpscRing::create(4, 4).expect("ring");
+        assert!(matches!(ring.try_put(b"aa"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"bb"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"cc"), TryPut::Stored));
+        let mut buffer = [0_u8; 8];
+
+        let loaded = unsafe { ring.try_get_many_into_ptr(buffer.as_mut_ptr(), 4, 2) };
+        assert!(matches!(loaded, TryGetMany::Loaded(2)));
+        assert_eq!(&buffer[..4], b"aa\0\0");
+        assert_eq!(&buffer[4..], b"bb\0\0");
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
     }
 }

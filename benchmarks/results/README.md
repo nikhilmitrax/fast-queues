@@ -20,3 +20,4 @@ Recorded local runs:
 - `local-get-into-64k.json`: SPSC comparison of normal `get()` versus reusable-buffer `get_into(bytearray)` and `get_into(memoryview(bytearray))` for 64 KiB payloads.
 - `local-put-from-64k.json`: SPSC comparison of prebuilt `bytes`, `put(bytes(bytearray))`, and reusable-buffer `put_from(bytearray)` producer paths for 64 KiB payloads.
 - `local-batch-64b.json`: SPSC comparison of single-message `put()`/`get()`, batched `put_many()`/`get_many()`, packed fixed-size `put_many_from()` producer batches, and reusable-buffer batched receives for 64-byte payloads, including both `Queue` and `SpscQueue`.
+- `local-packed-batch-64b-5m.json`: focused 5 million-message SPSC run of the packed fixed-size `put_many_from()` plus reusable count-only `get_many_into_count()` path for both `Queue` and `SpscQueue`.

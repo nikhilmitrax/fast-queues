@@ -1,8 +1,6 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::ring::{deadline, wait_once, TryPut};
-use crate::spsc_ring::{
-    SpscClaimedMessage, SpscClaimedSlot, SpscRing, SpscTryGetClaim, SpscTryPutClaim,
-};
+use crate::ring::{deadline, wait_once, TryGetMany, TryPut, TryPutMany};
+use crate::spsc_ring::{SpscClaimedMessage, SpscRing, SpscTryGetClaim};
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
@@ -186,45 +184,12 @@ impl SpscQueue {
             return Err(value_error("buffer must be C-contiguous"));
         }
 
-        let source = buffer.buf_ptr() as *const u8;
+        let source_addr = buffer.buf_ptr() as usize;
         let deadline = deadline(timeout);
-        if buffer.readonly() {
-            let source_addr = source as usize;
-            let result = py.detach(|| {
-                for index in 0..max_messages {
-                    let payload = if payload_size == 0 {
-                        &[]
-                    } else {
-                        unsafe {
-                            std::slice::from_raw_parts(
-                                (source_addr + index * payload_size) as *const u8,
-                                payload_size,
-                            )
-                        }
-                    };
-                    self.put_loop(payload, block, deadline)?;
-                }
-                Ok(max_messages)
-            });
-            return result.map_err(|state: QueueState| state.into_pyerr(py));
-        }
-
-        for index in 0..max_messages {
-            let mut claim = py
-                .detach(|| self.put_claim_loop(block, deadline))
-                .map_err(|state| state.into_pyerr(py))?;
-            if payload_size > 0 {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        source.add(index * payload_size),
-                        claim.as_mut_slice().as_mut_ptr(),
-                        payload_size,
-                    );
-                }
-            }
-            claim.publish(payload_size);
-        }
-        Ok(max_messages)
+        py.detach(|| {
+            self.put_many_from_loop(source_addr, payload_size, max_messages, block, deadline)
+        })
+        .map_err(|state| state.into_pyerr(py))
     }
 
     #[pyo3(signature = (block = true, timeout = None))]
@@ -370,25 +335,9 @@ impl SpscQueue {
         }
 
         let deadline = deadline(timeout);
-        let target = buffer.buf_ptr() as *mut u8;
-        let claim = py
-            .detach(|| self.get_claim_loop(block, deadline))
-            .map_err(|state| state.into_pyerr(py))?;
-        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
-        drop(claim);
-
-        let mut count = 1;
-        while count < max_messages {
-            match self.ring.try_get_claim() {
-                SpscTryGetClaim::Loaded(claim) => {
-                    copy_claim_into_slot(target, self.ring.slot_size(), count, &claim);
-                    count += 1;
-                    drop(claim);
-                }
-                SpscTryGetClaim::Empty | SpscTryGetClaim::Closed => break,
-            }
-        }
-        Ok(count)
+        let target_addr = buffer.buf_ptr() as usize;
+        py.detach(|| self.get_many_into_count_loop(target_addr, max_messages, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
     }
 
     pub fn qsize(&self) -> usize {
@@ -432,18 +381,30 @@ impl SpscQueue {
         }
     }
 
-    fn put_claim_loop(
+    fn put_many_from_loop(
         &self,
+        source_addr: usize,
+        payload_size: usize,
+        max_messages: usize,
         block: bool,
         deadline: Option<Instant>,
-    ) -> Result<SpscClaimedSlot<'_>, QueueState> {
-        let mut iteration = 0;
-        loop {
-            match self.ring.try_claim_put() {
-                SpscTryPutClaim::Claimed(claim) => return Ok(claim),
-                SpscTryPutClaim::Closed => return Err(QueueState::Closed),
-                SpscTryPutClaim::Full if !block => return Err(QueueState::Full),
-                SpscTryPutClaim::Full => {
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        while written < max_messages {
+            let source = (source_addr + written * payload_size) as *const u8;
+            match unsafe {
+                self.ring
+                    .try_put_many_from_ptr(source, payload_size, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Full);
                     }
@@ -452,6 +413,7 @@ impl SpscQueue {
                 }
             }
         }
+        Ok(written)
     }
 
     fn get_claim_loop(
@@ -474,6 +436,42 @@ impl SpscQueue {
                 }
             }
         }
+    }
+
+    fn get_many_into_count_loop(
+        &self,
+        target_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut count = 0;
+        let mut iteration: u32 = 0;
+        while count < max_messages {
+            let target = (target_addr + count * self.ring.slot_size()) as *mut u8;
+            match unsafe {
+                self.ring
+                    .try_get_many_into_ptr(target, self.ring.slot_size(), max_messages - count)
+            } {
+                TryGetMany::Loaded(0) => return Ok(count),
+                TryGetMany::Loaded(loaded) => {
+                    count += loaded;
+                    iteration = 0;
+                }
+                TryGetMany::Closed if count > 0 => return Ok(count),
+                TryGetMany::Closed => return Err(QueueState::Closed),
+                TryGetMany::Empty if count > 0 => return Ok(count),
+                TryGetMany::Empty if !block => return Err(QueueState::Empty),
+                TryGetMany::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(count)
     }
 }
 
