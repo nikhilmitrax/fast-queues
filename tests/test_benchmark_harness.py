@@ -39,9 +39,15 @@ class BenchmarkHarnessTests(unittest.TestCase):
             "python_version",
             "platform",
             "start_method",
+            "torch_version",
         }
         for record in records:
             self.assertTrue(required.issubset(record))
+            if record["torch_available"]:
+                self.assertIsInstance(record["torch_version"], str)
+                self.assertTrue(record["torch_version"])
+            else:
+                self.assertIsNone(record["torch_version"])
 
 
 if __name__ == "__main__":

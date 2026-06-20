@@ -6,18 +6,22 @@ import multiprocessing as mp
 import platform
 import sys
 import time
+import warnings
 from dataclasses import asdict, dataclass
 from typing import Callable
 
 from fast_multiprocessing import Queue as FastQueue
 
 
-def _load_torch_queue():
+def _load_torch_info():
     try:
-        import torch.multiprocessing as torch_mp  # type: ignore
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            import torch  # type: ignore
+            import torch.multiprocessing as torch_mp  # type: ignore
     except Exception:
-        return None
-    return torch_mp.Queue
+        return None, None
+    return torch_mp.Queue, torch.__version__
 
 
 @dataclass
@@ -38,6 +42,7 @@ class BenchResult:
     machine: str
     start_method: str
     torch_available: bool
+    torch_version: str | None
 
 
 def _producer(q, payload: bytes, count: int) -> None:
@@ -109,6 +114,7 @@ def _bench_queue(
         close()
 
     mib = (consumed_total * payload_size) / (1024 * 1024)
+    torch_queue, torch_version = _load_torch_info()
     return BenchResult(
         queue=queue_name,
         topology=topology,
@@ -125,7 +131,8 @@ def _bench_queue(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method="spawn",
-        torch_available=_load_torch_queue() is not None,
+        torch_available=torch_queue is not None,
+        torch_version=torch_version,
     )
 
 
@@ -139,7 +146,7 @@ def _queue_factories(capacity: int, slot_size: int):
         ("multiprocessing.Queue", lambda: ctx.Queue(maxsize=capacity)),
         ("multiprocessing.SimpleQueue", lambda: ctx.SimpleQueue()),
     ]
-    torch_queue = _load_torch_queue()
+    torch_queue, _torch_version = _load_torch_info()
     if torch_queue is not None:
         factories.append(("torch.multiprocessing.Queue", lambda: torch_queue(maxsize=capacity)))
     return factories
