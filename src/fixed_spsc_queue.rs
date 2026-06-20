@@ -1,23 +1,15 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::fixed_spsc_ring::{FixedSpscClaimedRecord, FixedSpscRing, FixedSpscTryGetClaim};
+use crate::fixed_spsc_ring::{
+    FixedSpscClaimedRecord, FixedSpscClaimedRecords, FixedSpscRing, FixedSpscTryGetClaim,
+    FixedSpscTryGetManyClaim,
+};
 use crate::ring::{deadline, wait_once, TryGetMany, TryPut, TryPutMany};
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
+use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
-
-#[derive(Clone, Copy)]
-struct BatchPayload {
-    ptr: usize,
-    len: usize,
-}
-
-impl BatchPayload {
-    unsafe fn as_slice(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
-    }
-}
 
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct FixedSpscQueue {
@@ -100,26 +92,20 @@ impl FixedSpscQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let mut owners: Vec<Py<PyBytes>> = Vec::new();
-        let mut payloads: Vec<BatchPayload> = Vec::new();
+        let mut payload_ptrs: Vec<usize> = Vec::new();
         for item in messages.try_iter()? {
             let item = item?;
             let bytes = item.cast::<PyBytes>()?;
             let data = bytes.as_bytes();
             self.validate_record_size(data.len())?;
-            payloads.push(BatchPayload {
-                ptr: data.as_ptr() as usize,
-                len: data.len(),
-            });
+            payload_ptrs.push(data.as_ptr() as usize);
             owners.push(bytes.clone().unbind());
         }
-        let count = payloads.len();
+        let count = payload_ptrs.len();
         let deadline = deadline(timeout);
-        let result = py.detach(|| {
-            for payload in &payloads {
-                self.put_loop(unsafe { payload.as_slice() }, block, deadline)?;
-            }
-            Ok(count)
-        });
+        let source_ptrs_addr = payload_ptrs.as_ptr() as usize;
+        let result =
+            py.detach(|| self.put_many_ptr_array_loop(source_ptrs_addr, count, block, deadline));
         drop(owners);
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
@@ -189,22 +175,14 @@ impl FixedSpscQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        let first = py
-            .detach(|| self.get_claim_loop(block, deadline))
+        let claim = py
+            .detach(|| self.get_many_claim_loop(max_messages, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        let mut out = Vec::with_capacity(max_messages);
-        out.push(PyBytes::new(py, first.as_slice()).unbind());
-        drop(first);
-
-        while out.len() < max_messages {
-            match self.ring.try_claim_get() {
-                FixedSpscTryGetClaim::Loaded(claim) => {
-                    out.push(PyBytes::new(py, claim.as_slice()).unbind());
-                    drop(claim);
-                }
-                FixedSpscTryGetClaim::Empty | FixedSpscTryGetClaim::Closed => break,
-            }
+        let mut out = Vec::with_capacity(claim.len());
+        for index in 0..claim.len() {
+            out.push(PyBytes::new(py, claim.as_slice(index)).unbind());
         }
+        drop(claim);
         Ok(out)
     }
 
@@ -393,6 +371,40 @@ impl FixedSpscQueue {
         Ok(written)
     }
 
+    fn put_many_ptr_array_loop(
+        &self,
+        source_ptrs_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        while written < max_messages {
+            let source_ptrs = (source_ptrs_addr + written * size_of::<usize>()) as *const usize;
+            match unsafe {
+                self.ring
+                    .try_put_many_from_ptr_array(source_ptrs, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
     fn get_claim_loop(
         &self,
         block: bool,
@@ -405,6 +417,29 @@ impl FixedSpscQueue {
                 FixedSpscTryGetClaim::Closed => return Err(QueueState::Closed),
                 FixedSpscTryGetClaim::Empty if !block => return Err(QueueState::Empty),
                 FixedSpscTryGetClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_many_claim_loop(
+        &self,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<FixedSpscClaimedRecords<'_>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_claim_get_many(max_messages) {
+                FixedSpscTryGetManyClaim::Loaded(claim) => return Ok(claim),
+                FixedSpscTryGetManyClaim::Closed => return Err(QueueState::Closed),
+                FixedSpscTryGetManyClaim::Empty if !block => return Err(QueueState::Empty),
+                FixedSpscTryGetManyClaim::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }

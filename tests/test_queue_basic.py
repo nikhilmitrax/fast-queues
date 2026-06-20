@@ -450,6 +450,13 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"cccc")
         q.close()
 
+    def test_put_many_get_many_fixed_records_round_trip(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=2)
+        self.assertEqual(q.put_many([b"aa", b"bb", b"cc"]), 3)
+        self.assertEqual(q.get_many(2), [b"aa", b"bb"])
+        self.assertEqual(q.get_many(2), [b"cc"])
+        q.close()
+
     def test_put_many_from_and_fixed_get_copy_packed_records(self) -> None:
         q = FixedSpscQueue(capacity=4, record_size=2)
         self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
