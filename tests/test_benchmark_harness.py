@@ -38,6 +38,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
             "mib_per_second",
             "latency_p50_us",
             "latency_p99_us",
+            "roundtrip_p50_us",
+            "roundtrip_p99_us",
             "python_version",
             "platform",
             "start_method",
@@ -47,6 +49,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertTrue(required.issubset(record))
             self.assertGreaterEqual(record["latency_p50_us"], 0.0)
             self.assertGreaterEqual(record["latency_p99_us"], record["latency_p50_us"])
+            self.assertGreaterEqual(record["roundtrip_p50_us"], 0.0)
+            self.assertGreaterEqual(record["roundtrip_p99_us"], record["roundtrip_p50_us"])
             if record["torch_available"]:
                 self.assertIsInstance(record["torch_version"], str)
                 self.assertTrue(record["torch_version"])

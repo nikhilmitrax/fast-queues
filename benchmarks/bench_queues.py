@@ -40,6 +40,8 @@ class BenchResult:
     mib_per_second: float
     latency_p50_us: float
     latency_p99_us: float
+    roundtrip_p50_us: float
+    roundtrip_p99_us: float
     python_version: str
     platform: str
     machine: str
@@ -72,6 +74,11 @@ def _latency_consumer(q, count: int, out: mp.Queue) -> None:
         started_ns = int.from_bytes(payload[:8], "little")
         latencies_us.append((time.perf_counter_ns() - started_ns) / 1000.0)
     out.put(latencies_us)
+
+
+def _roundtrip_echo(request_q, response_q, count: int) -> None:
+    for _ in range(count):
+        response_q.put(request_q.get())
 
 
 def _bench_queue(
@@ -138,6 +145,11 @@ def _bench_queue(
         messages=min(consumed_total, 5000),
         payload_size=payload_size,
     )
+    roundtrip_p50_us, roundtrip_p99_us = _bench_roundtrip_latency(
+        queue_factory=queue_factory,
+        messages=min(consumed_total, 2000),
+        payload_size=payload_size,
+    )
 
     mib = (consumed_total * payload_size) / (1024 * 1024)
     torch_queue, torch_version = _load_torch_info()
@@ -155,6 +167,8 @@ def _bench_queue(
         mib_per_second=mib / seconds,
         latency_p50_us=latency_p50_us,
         latency_p99_us=latency_p99_us,
+        roundtrip_p50_us=roundtrip_p50_us,
+        roundtrip_p99_us=roundtrip_p99_us,
         python_version=sys.version.split()[0],
         platform=platform.platform(),
         machine=platform.machine(),
@@ -228,6 +242,43 @@ def _bench_latency(
     return p50, latencies_us[p99_index]
 
 
+def _bench_roundtrip_latency(
+    queue_factory: Callable[[], object],
+    messages: int,
+    payload_size: int,
+) -> tuple[float, float]:
+    ctx = mp.get_context("spawn")
+    request_q = queue_factory()
+    response_q = queue_factory()
+    payload = b"x" * payload_size
+    worker = ctx.Process(
+        target=_roundtrip_echo,
+        args=(request_q, response_q, messages),
+    )
+    worker.start()
+
+    latencies_us: list[float] = []
+    for _ in range(messages):
+        started_ns = time.perf_counter_ns()
+        request_q.put(payload)
+        response_q.get()
+        latencies_us.append((time.perf_counter_ns() - started_ns) / 1000.0)
+
+    worker.join()
+    if worker.exitcode != 0:
+        raise RuntimeError(f"roundtrip worker exited with {worker.exitcode}")
+
+    for q in (request_q, response_q):
+        close = getattr(q, "close", None)
+        if close is not None:
+            close()
+
+    latencies_us.sort()
+    p50 = statistics.median(latencies_us)
+    p99_index = min(len(latencies_us) - 1, max(0, int(len(latencies_us) * 0.99) - 1))
+    return p50, latencies_us[p99_index]
+
+
 def _queue_factories(capacity: int, slot_size: int):
     ctx = mp.get_context("spawn")
     factories: list[tuple[str, Callable[[], object]]] = [
@@ -277,7 +328,8 @@ def main() -> None:
     print()
     print(
         f"{'queue':34} {'msgs/s':>14} {'MiB/s':>12} "
-        f"{'p50 us':>12} {'p99 us':>12} {'seconds':>10}"
+        f"{'p50 us':>12} {'p99 us':>12} "
+        f"{'rt p50 us':>12} {'rt p99 us':>12} {'seconds':>10}"
     )
     for record in records:
         print(
@@ -286,6 +338,8 @@ def main() -> None:
             f"{record['mib_per_second']:12.2f} "
             f"{record['latency_p50_us']:12.2f} "
             f"{record['latency_p99_us']:12.2f} "
+            f"{record['roundtrip_p50_us']:12.2f} "
+            f"{record['roundtrip_p99_us']:12.2f} "
             f"{record['seconds']:10.4f}"
         )
 

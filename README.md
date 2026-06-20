@@ -53,6 +53,6 @@ PY
 
 ## Current Milestone Status
 
-The first Rust shared-memory queue milestone passes correctness tests and beats `torch.multiprocessing.Queue` in `benchmarks/results/local-baseline.json`. The current recorded SPSC 64-byte workload uses Torch `2.12.1` and measures `fast_multiprocessing.Queue` at about 1.77x the Torch queue throughput, with p50 latency around 639 us versus Torch around 5095 us.
+The first Rust shared-memory queue milestone passes correctness tests and beats `torch.multiprocessing.Queue` in `benchmarks/results/local-baseline.json`. The current recorded SPSC 64-byte workload uses Torch `2.12.1` and measures `fast_multiprocessing.Queue` at about 1.78x the Torch queue throughput, with saturated p50 residence latency around 806 us versus Torch around 4943 us and ping-pong round-trip p50 around 1.21 us versus Torch around 32.21 us.
 
-Sequential topology runs in `benchmarks/results/local-spsc-64b.json`, `benchmarks/results/local-mpsc-64b.json`, and `benchmarks/results/local-mpmc-64b.json` show the fast queue ahead of Torch for 64-byte messages across SPSC, MPSC, and MPMC workloads. On this machine, the recorded throughput ratios are about 2.47x, 3.48x, and 3.12x respectively.
+Sequential topology runs in `benchmarks/results/local-spsc-64b.json`, `benchmarks/results/local-mpsc-64b.json`, and `benchmarks/results/local-mpmc-64b.json` show the fast queue ahead of Torch for 64-byte messages across SPSC, MPSC, and MPMC workloads. On this machine, the recorded throughput ratios are about 3.08x, 3.40x, and 3.14x respectively. The next measured latency target is reducing round-trip p99 tail latency while preserving throughput.
