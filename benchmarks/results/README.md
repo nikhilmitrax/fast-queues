@@ -25,5 +25,6 @@ Recorded local runs:
 - `local-fixed-slot-batch-64b-10m.json`: focused 10 million-message SPSC run of packed fixed-size `put_many_from()` with unchecked fixed-record receives, 64-byte slots, and 256-record batches for `Queue`, `SpscQueue`, and `FixedSpscQueue`.
 - `local-fixed-queue-batch-64b-10m.json`: focused 10 million-message fixed-record MPMC comparison of `Queue` and `FixedQueue`, 64-byte records, and 256-record batches.
 - `local-fixed-queue-single-64b-300k.json`: focused 300,000-message current-vs-`4fa799e` comparison of single-record `FixedQueue` SPSC and MPSC throughput with 64-byte records and capacity 1024, after specializing fixed single put/get paths.
+- `local-fixed-queue-tuned-64b-100m.json`: focused 100 million-message `FixedQueue` fixed-record reusable-buffer tuning run showing capacity 8192 and 4096-record batches as the best confirmed local setting for 64-byte records.
 - `local-fixed-spsc-sweep-64b.json`: 50 million-message `FixedSpscQueue` sweep over selected capacities and batch sizes for 64-byte fixed records.
 - `local-fixed-spsc-tuned-64b-200m.json`: focused 200 million-message comparison at the fastest observed local fixed-record setting, capacity 8192 and 4096-record batches, for `Queue`, `SpscQueue`, and `FixedSpscQueue`.
