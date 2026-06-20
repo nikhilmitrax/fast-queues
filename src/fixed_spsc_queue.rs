@@ -26,6 +26,46 @@ fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
     0
 }
 
+fn producer_request_size(
+    remaining: usize,
+    capacity: usize,
+    split_full_capacity_claims: bool,
+) -> usize {
+    if split_full_capacity_claims && remaining >= capacity {
+        (capacity / 2).max(1).min(remaining)
+    } else {
+        remaining
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::producer_request_size;
+
+    #[test]
+    fn producer_request_size_preserves_nonblocking_full_capacity_batches() {
+        assert_eq!(producer_request_size(8, 8, false), 8);
+        assert_eq!(producer_request_size(16, 8, false), 16);
+    }
+
+    #[test]
+    fn producer_request_size_preserves_partial_blocking_batches() {
+        assert_eq!(producer_request_size(4, 8, true), 4);
+        assert_eq!(producer_request_size(7, 8, true), 7);
+    }
+
+    #[test]
+    fn producer_request_size_halves_full_blocking_batches() {
+        assert_eq!(producer_request_size(8, 8, true), 4);
+        assert_eq!(producer_request_size(16, 8, true), 4);
+    }
+
+    #[test]
+    fn producer_request_size_keeps_capacity_one_at_one() {
+        assert_eq!(producer_request_size(1, 1, true), 1);
+    }
+}
+
 #[pymethods]
 impl FixedSpscQueue {
     #[new]
@@ -421,12 +461,13 @@ impl FixedSpscQueue {
         let mut written = 0;
         let mut iteration: u32 = 0;
         let record_size = self.ring.record_size();
+        let capacity = self.ring.capacity();
+        let split_full_capacity_claims = block && capacity > 0 && max_messages >= capacity;
         while written < max_messages {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, capacity, split_full_capacity_claims);
             let source = (source_addr + written * record_size) as *const u8;
-            match unsafe {
-                self.ring
-                    .try_put_many_from_ptr(source, max_messages - written)
-            } {
+            match unsafe { self.ring.try_put_many_from_ptr(source, request) } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
                     written += count;
@@ -455,12 +496,13 @@ impl FixedSpscQueue {
     ) -> Result<usize, QueueState> {
         let mut written = 0;
         let mut iteration: u32 = 0;
+        let capacity = self.ring.capacity();
+        let split_full_capacity_claims = block && capacity > 0 && max_messages >= capacity;
         while written < max_messages {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, capacity, split_full_capacity_claims);
             let source_ptrs = (source_ptrs_addr + written * size_of::<usize>()) as *const usize;
-            match unsafe {
-                self.ring
-                    .try_put_many_from_ptr_array(source_ptrs, max_messages - written)
-            } {
+            match unsafe { self.ring.try_put_many_from_ptr_array(source_ptrs, request) } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
                     written += count;
@@ -490,11 +532,12 @@ impl FixedSpscQueue {
         let mut written = 0;
         let mut iteration: u32 = 0;
         let source = source_addr as *const u8;
+        let capacity = self.ring.capacity();
+        let split_full_capacity_claims = block && capacity > 0 && max_messages >= capacity;
         while written < max_messages {
-            match unsafe {
-                self.ring
-                    .try_put_many_repeated_from_ptr(source, max_messages - written)
-            } {
+            let remaining = max_messages - written;
+            let request = producer_request_size(remaining, capacity, split_full_capacity_claims);
+            match unsafe { self.ring.try_put_many_repeated_from_ptr(source, request) } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
                     written += count;
