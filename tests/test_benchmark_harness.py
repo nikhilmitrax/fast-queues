@@ -293,6 +293,33 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(records[0]["queue"], "fast_multiprocessing.Queue")
         self.assertEqual(records[0]["mode"], "batch_from_fixed_into_count_unchecked")
 
+    def test_batch_benchmark_defaults_slot_size_to_payload_size(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "queue",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["slot_size"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()

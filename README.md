@@ -47,10 +47,10 @@ python3 benchmarks/bench_put_from.py --messages 4000 --payload-size 65536 --capa
 Run the batch API benchmark:
 
 ```bash
-python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacity 4096 --slot-size 1024 --batch-size 64
+python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacity 4096 --batch-size 64
 ```
 
-The batch benchmark includes both `Queue` and `SpscQueue`.
+The batch benchmark includes both `Queue` and `SpscQueue`. When `--slot-size` is omitted, fixed-record modes use `--payload-size` as the slot size.
 
 Run all correctness tests:
 
@@ -91,4 +91,4 @@ For consumers that can reuse a receive buffer, `Queue.get_into(bytearray_or_memo
 
 For producers that fill a reusable mutable buffer, `Queue.put_from(bytearray_or_memoryview)` accepts Python buffer-protocol inputs and snapshots the payload into the queue. Contiguous buffers reserve a queue slot first and copy directly into shared memory, avoiding the `bytes(buffer)` allocation and extra copy. In `benchmarks/results/local-put-from-64k.json`, the 64 KiB SPSC run records about 18.3 GiB/s with `put_from(bytearray)` versus about 15.1 GiB/s for `put(bytes(buffer))`; a prebuilt immutable `bytes` payload also records about 18.3 GiB/s.
 
-For workloads that can batch small messages, `Queue` and `SpscQueue` support `put_many([...])`, `put_many_from(buffer, payload_size, max_messages)`, `get_many(max_messages)`, `get_many_into(buffer, max_messages)`, `get_many_into_count(buffer, max_messages)`, `get_many_into_packed_count(buffer, payload_size, max_messages)`, and `get_many_fixed_into_count_unchecked(buffer, payload_size, max_messages)` while preserving per-message FIFO order. The unchecked fixed receive path assumes every dequeued record has exactly `payload_size` bytes, matching the `put_many_from()` fixed-record producer path. In `benchmarks/results/local-batch-64b.json`, the 64-byte SPSC run records the general `Queue` at about 78.2 million messages/s and `SpscQueue` at about 79.9 million messages/s with packed fixed-size producer batches plus unchecked fixed-record receives. A larger focused 5 million-message run in `benchmarks/results/local-packed-batch-64b-5m.json` measured the unchecked fixed receive path at about 123.5 million messages/s for `Queue` and about 120.4 million messages/s for `SpscQueue`.
+For workloads that can batch small messages, `Queue` and `SpscQueue` support `put_many([...])`, `put_many_from(buffer, payload_size, max_messages)`, `get_many(max_messages)`, `get_many_into(buffer, max_messages)`, `get_many_into_count(buffer, max_messages)`, `get_many_into_packed_count(buffer, payload_size, max_messages)`, and `get_many_fixed_into_count_unchecked(buffer, payload_size, max_messages)` while preserving per-message FIFO order. The unchecked fixed receive path assumes every dequeued record has exactly `payload_size` bytes, matching the `put_many_from()` fixed-record producer path. In `benchmarks/results/local-batch-64b.json`, the 64-byte SPSC run records the general `Queue` at about 83.9 million messages/s and `SpscQueue` at about 86.9 million messages/s with packed fixed-size producer batches plus unchecked fixed-record receives. A focused 10 million-message, 256-record batch run in `benchmarks/results/local-fixed-slot-batch-64b-10m.json` measured the unchecked fixed receive path at about 241.6 million messages/s for `Queue` and about 219.2 million messages/s for `SpscQueue`.

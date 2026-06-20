@@ -272,7 +272,7 @@ def main() -> None:
     parser.add_argument("--messages", type=int, default=100_000)
     parser.add_argument("--payload-size", type=int, default=64)
     parser.add_argument("--capacity", type=int, default=4096)
-    parser.add_argument("--slot-size", type=int, default=1024)
+    parser.add_argument("--slot-size", type=int)
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--queue", choices=["all", "queue", "spsc"], default="all")
     parser.add_argument(
@@ -294,6 +294,9 @@ def main() -> None:
 
     if args.batch_size <= 0:
         raise ValueError("batch_size must be greater than 0")
+    slot_size = args.slot_size if args.slot_size is not None else args.payload_size
+    if slot_size < args.payload_size:
+        raise ValueError("slot_size must be greater than or equal to payload_size")
 
     queue_factories = [
         ("fast_multiprocessing.Queue", Queue),
@@ -326,7 +329,7 @@ def main() -> None:
                 args.payload_size,
                 args.batch_size,
                 args.capacity,
-                args.slot_size,
+                slot_size,
             )
         )
         for queue_name, queue_factory in queue_factories
