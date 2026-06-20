@@ -11,6 +11,7 @@ import warnings
 from dataclasses import asdict, dataclass
 from typing import Callable
 
+from fast_multiprocessing import FixedQueue as FastFixedQueue
 from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue
 from fast_multiprocessing import Queue as FastQueue
 from fast_multiprocessing import SpscQueue as FastSpscQueue
@@ -330,7 +331,11 @@ def _queue_factories(capacity: int, slot_size: int, payload_size: int, topology:
         (
             "fast_multiprocessing.Queue",
             lambda: FastQueue(capacity=capacity, slot_size=slot_size),
-        )
+        ),
+        (
+            "fast_multiprocessing.FixedQueue",
+            lambda: FastFixedQueue(capacity=capacity, record_size=payload_size),
+        ),
     ]
     if topology == "spsc":
         factories.append(

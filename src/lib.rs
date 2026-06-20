@@ -1,4 +1,5 @@
 mod error;
+mod fixed_queue;
 mod fixed_spsc_queue;
 mod fixed_spsc_ring;
 mod layout;
@@ -8,6 +9,7 @@ mod shared_memory;
 mod spsc_queue;
 mod spsc_ring;
 
+use crate::fixed_queue::FixedQueue;
 use crate::fixed_spsc_queue::FixedSpscQueue;
 use crate::queue::Queue;
 use crate::spsc_queue::SpscQueue;
@@ -27,6 +29,7 @@ fn build_profile() -> &'static str {
 fn rust_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Queue>()?;
     m.add_class::<SpscQueue>()?;
+    m.add_class::<FixedQueue>()?;
     m.add_class::<FixedSpscQueue>()?;
     m.add_function(wrap_pyfunction!(build_profile, m)?)?;
     Ok(())

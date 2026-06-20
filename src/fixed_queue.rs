@@ -1,0 +1,453 @@
+use crate::error::{queue_empty, queue_full, runtime_error, value_error};
+use crate::ring::{deadline, wait_once, SharedRing, TryGetMany, TryPutMany};
+use pyo3::buffer::PyBuffer;
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyList, PyTuple, PyType};
+use std::mem::size_of;
+use std::sync::Arc;
+use std::time::Instant;
+
+#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+pub struct FixedQueue {
+    ring: Arc<SharedRing>,
+}
+
+fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
+    if let Ok(list) = messages.cast::<PyList>() {
+        return list.len();
+    }
+    if let Ok(tuple) = messages.cast::<PyTuple>() {
+        return tuple.len();
+    }
+    0
+}
+
+#[pymethods]
+impl FixedQueue {
+    #[new]
+    #[pyo3(signature = (capacity = 4096, record_size = 64))]
+    pub fn new(capacity: usize, record_size: usize) -> PyResult<Self> {
+        let ring = SharedRing::create(capacity, record_size).map_err(runtime_error)?;
+        Ok(Self {
+            ring: Arc::new(ring),
+        })
+    }
+
+    #[classmethod]
+    fn _from_descriptor(
+        _cls: &Bound<'_, PyType>,
+        name: String,
+        capacity: usize,
+        record_size: usize,
+    ) -> PyResult<Self> {
+        let ring = SharedRing::open(&name, capacity, record_size).map_err(runtime_error)?;
+        Ok(Self {
+            ring: Arc::new(ring),
+        })
+    }
+
+    fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
+        let module = py.import("fast_multiprocessing._rust")?;
+        let queue_type = module.getattr("FixedQueue")?;
+        let rebuild = queue_type.getattr("_from_descriptor")?.unbind();
+        let (name, capacity, record_size) = self.ring.descriptor();
+        Ok((rebuild, (name.to_string(), capacity, record_size)))
+    }
+
+    #[getter]
+    pub fn capacity(&self) -> usize {
+        self.ring.capacity()
+    }
+
+    #[getter]
+    pub fn record_size(&self) -> usize {
+        self.ring.slot_size()
+    }
+
+    #[getter]
+    pub fn slot_size(&self) -> usize {
+        self.ring.slot_size()
+    }
+
+    #[pyo3(signature = (data, block = true, timeout = None))]
+    pub fn put(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<()> {
+        self.validate_record_size(data.len())?;
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        let source_addr = data.as_ptr() as usize;
+        py.detach(|| self.put_many_from_loop(source_addr, 1, block, deadline))
+            .map(|_| ())
+            .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (messages, block = true, timeout = None))]
+    pub fn put_many(
+        &self,
+        py: Python<'_>,
+        messages: &Bound<'_, PyAny>,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let capacity_hint = sequence_capacity_hint(messages);
+        let mut owners: Vec<Py<PyBytes>> = Vec::with_capacity(capacity_hint);
+        let mut payload_ptrs: Vec<usize> = Vec::with_capacity(capacity_hint);
+        for item in messages.try_iter()? {
+            let item = item?;
+            let bytes = item.cast::<PyBytes>()?;
+            let data = bytes.as_bytes();
+            self.validate_record_size(data.len())?;
+            payload_ptrs.push(data.as_ptr() as usize);
+            owners.push(bytes.clone().unbind());
+        }
+        let count = payload_ptrs.len();
+        let deadline = deadline(timeout);
+        let source_ptrs_addr = payload_ptrs.as_ptr() as usize;
+        let result =
+            py.detach(|| self.put_many_ptr_array_loop(source_ptrs_addr, count, block, deadline));
+        drop(owners);
+        result.map_err(|state: QueueState| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
+    pub fn put_many_from(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        self.validate_record_size(payload_size)?;
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self.required_len(max_messages)?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let source_addr = buffer.buf_ptr() as usize;
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_many_from_loop(source_addr, max_messages, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (block = true, timeout = None))]
+    pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        let mut out = vec![0_u8; self.ring.slot_size()];
+        let target_addr = out.as_mut_ptr() as usize;
+        py.detach(|| self.get_many_into_count_loop(target_addr, 1, block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        Ok(PyBytes::new(py, &out).unbind())
+    }
+
+    #[pyo3(signature = (max_messages, block = true, timeout = None))]
+    pub fn get_many(
+        &self,
+        py: Python<'_>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<Py<PyBytes>>> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let mut buffer = vec![0_u8; self.required_len(max_messages)?];
+        let target_addr = buffer.as_mut_ptr() as usize;
+        let deadline = deadline(timeout);
+        let copied = py
+            .detach(|| self.get_many_into_count_loop(target_addr, max_messages, block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        let record_size = self.ring.slot_size();
+        let mut out = Vec::with_capacity(copied);
+        for index in 0..copied {
+            let start = index * record_size;
+            out.push(PyBytes::new(py, &buffer[start..start + record_size]).unbind());
+        }
+        Ok(out)
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<usize>> {
+        let count = self.get_many_into_count(py, buffer, max_messages, block, timeout)?;
+        Ok(vec![self.ring.slot_size(); count])
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into_count(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        self.get_many_fixed_into_count_unchecked(
+            py,
+            buffer,
+            self.ring.slot_size(),
+            max_messages,
+            block,
+            timeout,
+        )
+    }
+
+    #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
+    pub fn get_many_into_packed_count(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        self.get_many_fixed_into_count_unchecked(
+            py,
+            buffer,
+            payload_size,
+            max_messages,
+            block,
+            timeout,
+        )
+    }
+
+    #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
+    pub fn get_many_fixed_into_count_unchecked(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        self.validate_record_size(payload_size)?;
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self.required_len(max_messages)?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let target_addr = buffer.buf_ptr() as usize;
+        let deadline = deadline(timeout);
+        py.detach(|| self.get_many_into_count_loop(target_addr, max_messages, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
+    pub fn qsize(&self) -> usize {
+        self.ring.qsize()
+    }
+
+    pub fn empty(&self) -> bool {
+        self.ring.qsize() == 0
+    }
+
+    pub fn full(&self) -> bool {
+        self.ring.qsize() == self.ring.capacity()
+    }
+
+    pub fn close(&self) {
+        self.ring.close();
+    }
+}
+
+impl FixedQueue {
+    fn validate_record_size(&self, len: usize) -> PyResult<()> {
+        let record_size = self.ring.slot_size();
+        if len != record_size {
+            return Err(value_error(format!(
+                "payload length {} must equal record_size {}",
+                len, record_size
+            )));
+        }
+        Ok(())
+    }
+
+    fn required_len(&self, max_messages: usize) -> PyResult<usize> {
+        self.ring
+            .slot_size()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))
+    }
+
+    fn put_many_from_loop(
+        &self,
+        source_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        let record_size = self.ring.slot_size();
+        while written < max_messages {
+            let source = (source_addr + written * record_size) as *const u8;
+            match unsafe {
+                self.ring
+                    .try_put_many_fixed_from_ptr(source, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    fn put_many_ptr_array_loop(
+        &self,
+        source_ptrs_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        while written < max_messages {
+            let source_ptrs = (source_ptrs_addr + written * size_of::<usize>()) as *const usize;
+            match unsafe {
+                self.ring
+                    .try_put_many_fixed_from_ptr_array(source_ptrs, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    fn get_many_into_count_loop(
+        &self,
+        target_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut count = 0;
+        let mut iteration: u32 = 0;
+        let record_size = self.ring.slot_size();
+        while count < max_messages {
+            let target = (target_addr + count * record_size) as *mut u8;
+            match unsafe {
+                self.ring.try_get_many_fixed_into_ptr_unchecked(
+                    target,
+                    record_size,
+                    max_messages - count,
+                )
+            } {
+                TryGetMany::Loaded(0) => return Ok(count),
+                TryGetMany::Loaded(loaded) => {
+                    count += loaded;
+                    iteration = 0;
+                }
+                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
+                TryGetMany::PayloadTooLarge(_) => unreachable!("fixed record size is validated"),
+                TryGetMany::Closed if count > 0 => return Ok(count),
+                TryGetMany::Closed => return Err(QueueState::Closed),
+                TryGetMany::Empty if count > 0 => return Ok(count),
+                TryGetMany::Empty if !block => return Err(QueueState::Empty),
+                TryGetMany::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(count)
+    }
+}
+
+enum QueueState {
+    Empty,
+    Full,
+    Closed,
+}
+
+impl QueueState {
+    fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        match self {
+            QueueState::Empty => queue_empty(py),
+            QueueState::Full => queue_full(py),
+            QueueState::Closed => runtime_error("queue is closed"),
+        }
+    }
+}

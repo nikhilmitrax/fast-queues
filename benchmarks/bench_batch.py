@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 
-from fast_multiprocessing import FixedSpscQueue, Queue, SpscQueue
+from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
 
 try:
@@ -275,7 +275,11 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--queue", choices=["all", "queue", "spsc", "fixed-spsc"], default="all")
+    parser.add_argument(
+        "--queue",
+        choices=["all", "queue", "spsc", "fixed-queue", "fixed-spsc"],
+        default="all",
+    )
     parser.add_argument(
         "--mode",
         choices=[
@@ -315,6 +319,13 @@ def main() -> None:
             ),
         ),
         (
+            "fast_multiprocessing.FixedQueue",
+            lambda capacity, slot_size, payload_size: FixedQueue(
+                capacity=capacity,
+                record_size=payload_size,
+            ),
+        ),
+        (
             "fast_multiprocessing.FixedSpscQueue",
             lambda capacity, slot_size, payload_size: FixedSpscQueue(
                 capacity=capacity,
@@ -339,6 +350,16 @@ def main() -> None:
                 lambda capacity, slot_size, payload_size: SpscQueue(
                     capacity=capacity,
                     slot_size=slot_size,
+                ),
+            )
+        ]
+    elif args.queue == "fixed-queue":
+        queue_factories = [
+            (
+                "fast_multiprocessing.FixedQueue",
+                lambda capacity, slot_size, payload_size: FixedQueue(
+                    capacity=capacity,
+                    record_size=payload_size,
                 ),
             )
         ]

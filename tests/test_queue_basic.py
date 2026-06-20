@@ -1,7 +1,7 @@
 import queue as std_queue
 import unittest
 
-from fast_multiprocessing import FixedSpscQueue, Queue, SpscQueue
+from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue
 
 
 class QueueBasicTests(unittest.TestCase):
@@ -435,6 +435,75 @@ class SpscQueueBasicTests(unittest.TestCase):
         q.close()
         with self.assertRaisesRegex(RuntimeError, "queue is closed"):
             q.put(b"x")
+        with self.assertRaisesRegex(RuntimeError, "queue is closed"):
+            q.get(block=False)
+
+
+class FixedQueueBasicTests(unittest.TestCase):
+    def test_put_get_fixed_records_round_trip(self) -> None:
+        q = FixedQueue(capacity=2, record_size=4)
+        q.put(b"aaaa")
+        q.put(b"bbbb")
+        self.assertEqual(q.get(), b"aaaa")
+        q.put(b"cccc")
+        self.assertEqual(q.get(), b"bbbb")
+        self.assertEqual(q.get(), b"cccc")
+        q.close()
+
+    def test_put_many_get_many_fixed_records_round_trip(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        self.assertEqual(q.put_many([b"aa", b"bb", b"cc"]), 3)
+        self.assertEqual(q.get_many(2), [b"aa", b"bb"])
+        self.assertEqual(q.get_many(2), [b"cc"])
+        q.close()
+
+    def test_put_many_from_and_fixed_get_copy_packed_records(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
+        buffer = bytearray(4)
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        count = q.get_many_fixed_into_count_unchecked(buffer, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        q.close()
+
+    def test_rejects_variable_length_records_without_consuming(self) -> None:
+        q = FixedQueue(capacity=4, record_size=4)
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.put_many_from(b"abc", 3, 1)
+        q.put(b"wxyz")
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.get_many_fixed_into_count_unchecked(bytearray(3), 3, 1)
+        self.assertEqual(q.get(), b"wxyz")
+        q.close()
+
+    def test_nonblocking_empty_and_full_match_queue_exceptions(self) -> None:
+        q = FixedQueue(capacity=1, record_size=4)
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
+        q.put(b"aaaa")
+        with self.assertRaises(std_queue.Full):
+            q.put(b"bbbb", block=False)
+        self.assertEqual(q.get(), b"aaaa")
+        q.close()
+
+    def test_size_state_helpers_reflect_ring_state(self) -> None:
+        q = FixedQueue(capacity=2, record_size=4)
+        self.assertTrue(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 0)
+        q.put(b"aaaa")
+        self.assertFalse(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 1)
+        q.put(b"bbbb")
+        self.assertTrue(q.full())
+        self.assertEqual(q.qsize(), 2)
+        q.close()
         with self.assertRaisesRegex(RuntimeError, "queue is closed"):
             q.get(block=False)
 

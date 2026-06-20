@@ -1,5 +1,5 @@
 """Rust-backed multiprocessing primitives."""
 
-from ._rust import FixedSpscQueue, Queue, SpscQueue, build_profile
+from ._rust import FixedQueue, FixedSpscQueue, Queue, SpscQueue, build_profile
 
-__all__ = ["FixedSpscQueue", "Queue", "SpscQueue", "build_profile"]
+__all__ = ["FixedQueue", "FixedSpscQueue", "Queue", "SpscQueue", "build_profile"]

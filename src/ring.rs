@@ -325,6 +325,159 @@ impl SharedRing {
         }
     }
 
+    pub unsafe fn try_put_many_fixed_from_ptr(
+        &self,
+        source: *const u8,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                copy_packed_records_into_slots(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    source,
+                    self.layout.slot_size,
+                    claim_count,
+                );
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
+    pub unsafe fn try_put_many_fixed_from_ptr_array(
+        &self,
+        sources: *const usize,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                copy_fixed_records_from_ptr_array(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    sources,
+                    claim_count,
+                );
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
     pub fn try_claim_put(&self) -> TryPutClaim<'_> {
         if self.is_closed() {
             return TryPutClaim::Closed;
@@ -857,6 +1010,29 @@ unsafe fn copy_packed_records_from_slots_unchecked(
                 payload_ptr(base, layout, index),
                 target.add(offset * payload_size),
                 payload_size,
+            );
+        }
+    }
+}
+
+unsafe fn copy_fixed_records_from_ptr_array(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    sources: *const usize,
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        for offset in 0..count {
+            let index = ((start_pos + offset as u64) % layout.capacity as u64) as usize;
+            let source = sources.add(offset).read() as *const u8;
+            std::ptr::copy_nonoverlapping(
+                source,
+                payload_ptr(base, layout, index),
+                layout.slot_size,
             );
         }
     }
