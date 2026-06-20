@@ -31,3 +31,4 @@ Recorded local runs:
 - `local-fixed-spsc-sweep-64b.json`: 50 million-message `FixedSpscQueue` sweep over selected capacities and batch sizes for 64-byte fixed records.
 - `local-fixed-spsc-tuned-64b-200m.json`: focused 200 million-message comparison at the fastest observed local fixed-record setting, capacity 8192 and 4096-record batches, for `Queue`, `SpscQueue`, and `FixedSpscQueue`.
 - `local-fixed-spsc-tuned-64b-2b.json`: focused 2 billion-message `FixedSpscQueue` confirmation comparing the incumbent capacity 8192 / 4096-record batches against capacity 16384 / 8192-record batches; the expanded setting averaged 1.109 billion messages/s locally.
+- `local-fixed-spsc-bytes-send-64b-2b.json`: focused 2 billion-message `FixedSpscQueue` comparison at capacity 16384 with 8192-record batches; the immutable-bytes fixed producer path averaged 1.117 billion messages/s locally versus 1.072 billion for the generic fixed-size producer mode in the same run.

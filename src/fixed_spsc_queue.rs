@@ -191,6 +191,36 @@ impl FixedSpscQueue {
             .map_err(|state| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (data, max_messages, block = true, timeout = None))]
+    pub fn put_many_from_bytes(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let required_len = self.required_len(max_messages)?;
+        if data.len() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                data.len(),
+                required_len
+            )));
+        }
+
+        let source_addr = data.as_ptr() as usize;
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_many_from_loop(source_addr, max_messages, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (block = true, timeout = None))]
     pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
         if timeout.is_some() && !block {

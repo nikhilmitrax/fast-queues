@@ -483,12 +483,22 @@ class FixedQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_put_many_from_bytes_round_trips_fixed_records(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        self.assertEqual(q.put_many_from_bytes(b"aabbcc", 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
+        q.close()
+
     def test_rejects_variable_length_records_without_consuming(self) -> None:
         q = FixedQueue(capacity=4, record_size=4)
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put(b"abc")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put_many_from(b"abc", 3, 1)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from_bytes(b"", 0)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from_bytes(b"abc", 1)
         q.put(b"wxyz")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 3, 1)
@@ -568,12 +578,22 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_put_many_from_bytes_round_trips_fixed_records(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=2)
+        self.assertEqual(q.put_many_from_bytes(b"aabbcc", 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
+        q.close()
+
     def test_rejects_variable_length_records_without_consuming(self) -> None:
         q = FixedSpscQueue(capacity=4, record_size=4)
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put(b"abc")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put_many_from(b"abc", 3, 1)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from_bytes(b"", 0)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from_bytes(b"abc", 1)
         q.put(b"wxyz")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 3, 1)

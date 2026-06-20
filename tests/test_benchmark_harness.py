@@ -221,6 +221,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "batch_from_into_count",
                 "batch_from_packed_into_count",
                 "batch_from_fixed_into_count_unchecked",
+                "batch_from_bytes_fixed_into_count_unchecked",
             },
         )
         self.assertEqual(
@@ -381,6 +382,59 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["queue"], "fast_multiprocessing.FixedSpscQueue")
         self.assertEqual(records[0]["mode"], "batch_from_fixed_into_count_unchecked")
+
+    def test_batch_benchmark_can_run_fixed_spsc_bytes_send_mode(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "fixed-spsc",
+                "--mode",
+                "batch_from_bytes_fixed_into_count_unchecked",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["queue"], "fast_multiprocessing.FixedSpscQueue")
+        self.assertEqual(records[0]["mode"], "batch_from_bytes_fixed_into_count_unchecked")
+
+    def test_batch_benchmark_rejects_fixed_bytes_mode_for_variable_queue(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "queue",
+                "--mode",
+                "batch_from_bytes_fixed_into_count_unchecked",
+                "--json-only",
+            ],
+            text=True,
+            capture_output=True,
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        self.assertIn("is not supported", completed.stderr)
 
     def test_batch_benchmark_can_run_fixed_queue(self) -> None:
         completed = subprocess.run(
