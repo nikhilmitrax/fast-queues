@@ -95,6 +95,10 @@ class BenchmarkHarnessTests(unittest.TestCase):
         records = json.loads(completed.stdout)
         self.assertIsInstance(records, list)
         self.assertTrue(records)
+        self.assertIn(
+            "fast_multiprocessing.SpscQueue",
+            {record["queue"] for record in records},
+        )
         required = {
             "queue",
             "topology",

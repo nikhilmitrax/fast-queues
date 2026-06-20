@@ -1,7 +1,7 @@
 import queue as std_queue
 import unittest
 
-from fast_multiprocessing import Queue
+from fast_multiprocessing import Queue, SpscQueue
 
 
 class QueueBasicTests(unittest.TestCase):
@@ -213,6 +213,59 @@ class QueueBasicTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timeout is invalid when block is false"):
             q.put(b"x", block=False, timeout=0.01)
         q.close()
+
+
+class SpscQueueBasicTests(unittest.TestCase):
+    def test_put_get_bytes_round_trips_in_fifo_order(self) -> None:
+        q = SpscQueue(capacity=2, slot_size=16)
+        q.put(b"a")
+        q.put(b"bb")
+        self.assertEqual(q.get(), b"a")
+        q.put(b"ccc")
+        self.assertEqual(q.get(), b"bb")
+        self.assertEqual(q.get(), b"ccc")
+        q.close()
+
+    def test_rejects_payload_larger_than_slot_size(self) -> None:
+        q = SpscQueue(capacity=2, slot_size=3)
+        with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
+            q.put(b"tool")
+        q.close()
+
+    def test_nonblocking_empty_and_full_match_queue_exceptions(self) -> None:
+        q = SpscQueue(capacity=1, slot_size=16)
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
+        q.put(b"one")
+        with self.assertRaises(std_queue.Full):
+            q.put(b"two", block=False)
+        self.assertEqual(q.get(), b"one")
+        q.close()
+
+    def test_size_state_helpers_reflect_ring_state(self) -> None:
+        q = SpscQueue(capacity=2, slot_size=16)
+        self.assertTrue(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 0)
+        q.put(b"a")
+        self.assertFalse(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 1)
+        q.put(b"b")
+        self.assertTrue(q.full())
+        self.assertEqual(q.qsize(), 2)
+        self.assertEqual(q.get(), b"a")
+        self.assertEqual(q.get(), b"b")
+        self.assertTrue(q.empty())
+        q.close()
+
+    def test_close_prevents_operations(self) -> None:
+        q = SpscQueue(capacity=1, slot_size=16)
+        q.close()
+        with self.assertRaisesRegex(RuntimeError, "queue is closed"):
+            q.put(b"x")
+        with self.assertRaisesRegex(RuntimeError, "queue is closed"):
+            q.get(block=False)
 
 
 if __name__ == "__main__":

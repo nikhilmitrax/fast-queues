@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 from fast_multiprocessing import Queue as FastQueue
+from fast_multiprocessing import SpscQueue as FastSpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
 
 
@@ -321,16 +322,27 @@ def _bench_roundtrip_latency(
     return p50, latencies_us[p99_index]
 
 
-def _queue_factories(capacity: int, slot_size: int):
+def _queue_factories(capacity: int, slot_size: int, topology: str):
     ctx = mp.get_context("spawn")
     factories: list[tuple[str, Callable[[], object]]] = [
         (
             "fast_multiprocessing.Queue",
             lambda: FastQueue(capacity=capacity, slot_size=slot_size),
-        ),
-        ("multiprocessing.Queue", lambda: ctx.Queue(maxsize=capacity)),
-        ("multiprocessing.SimpleQueue", lambda: ctx.SimpleQueue()),
+        )
     ]
+    if topology == "spsc":
+        factories.append(
+            (
+                "fast_multiprocessing.SpscQueue",
+                lambda: FastSpscQueue(capacity=capacity, slot_size=slot_size),
+            )
+        )
+    factories.extend(
+        [
+            ("multiprocessing.Queue", lambda: ctx.Queue(maxsize=capacity)),
+            ("multiprocessing.SimpleQueue", lambda: ctx.SimpleQueue()),
+        ]
+    )
     torch_queue, _torch_version = _load_torch_info()
     if torch_queue is not None:
         factories.append(("torch.multiprocessing.Queue", lambda: torch_queue(maxsize=capacity)))
@@ -359,7 +371,7 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for name, factory in _queue_factories(args.capacity, args.slot_size)
+        for name, factory in _queue_factories(args.capacity, args.slot_size, args.topology)
     ]
 
     if args.json_only:

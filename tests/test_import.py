@@ -10,6 +10,14 @@ class PackageImportTests(unittest.TestCase):
         self.assertEqual(queue.slot_size, 16)
         queue.close()
 
+    def test_spsc_queue_is_exported_from_package_root(self) -> None:
+        from fast_multiprocessing import SpscQueue
+
+        queue = SpscQueue(capacity=2, slot_size=16)
+        self.assertEqual(queue.capacity, 2)
+        self.assertEqual(queue.slot_size, 16)
+        queue.close()
+
     def test_build_profile_is_exported_from_package_root(self) -> None:
         from fast_multiprocessing import build_profile
 

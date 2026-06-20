@@ -1,0 +1,171 @@
+use crate::error::{queue_empty, queue_full, runtime_error, value_error};
+use crate::ring::{deadline, wait_once, TryPut};
+use crate::spsc_ring::{SpscClaimedMessage, SpscRing, SpscTryGetClaim};
+use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyType};
+use std::sync::Arc;
+use std::time::Instant;
+
+#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+pub struct SpscQueue {
+    ring: Arc<SpscRing>,
+}
+
+#[pymethods]
+impl SpscQueue {
+    #[new]
+    #[pyo3(signature = (capacity = 4096, slot_size = 4096))]
+    pub fn new(capacity: usize, slot_size: usize) -> PyResult<Self> {
+        let ring = SpscRing::create(capacity, slot_size).map_err(runtime_error)?;
+        Ok(Self {
+            ring: Arc::new(ring),
+        })
+    }
+
+    #[classmethod]
+    fn _from_descriptor(
+        _cls: &Bound<'_, PyType>,
+        name: String,
+        capacity: usize,
+        slot_size: usize,
+    ) -> PyResult<Self> {
+        let ring = SpscRing::open(&name, capacity, slot_size).map_err(runtime_error)?;
+        Ok(Self {
+            ring: Arc::new(ring),
+        })
+    }
+
+    fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
+        let module = py.import("fast_multiprocessing._rust")?;
+        let queue_type = module.getattr("SpscQueue")?;
+        let rebuild = queue_type.getattr("_from_descriptor")?.unbind();
+        let (name, capacity, slot_size) = self.ring.descriptor();
+        Ok((rebuild, (name.to_string(), capacity, slot_size)))
+    }
+
+    #[getter]
+    pub fn capacity(&self) -> usize {
+        self.ring.capacity()
+    }
+
+    #[getter]
+    pub fn slot_size(&self) -> usize {
+        self.ring.slot_size()
+    }
+
+    #[pyo3(signature = (data, block = true, timeout = None))]
+    pub fn put(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<()> {
+        if data.len() > self.ring.slot_size() {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                data.len(),
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_loop(data, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (block = true, timeout = None))]
+    pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        let data = PyBytes::new(py, claim.as_slice()).unbind();
+        drop(claim);
+        Ok(data)
+    }
+
+    pub fn qsize(&self) -> usize {
+        self.ring.qsize()
+    }
+
+    pub fn empty(&self) -> bool {
+        self.ring.qsize() == 0
+    }
+
+    pub fn full(&self) -> bool {
+        self.ring.qsize() == self.ring.capacity()
+    }
+
+    pub fn close(&self) {
+        self.ring.close();
+    }
+}
+
+impl SpscQueue {
+    fn put_loop(
+        &self,
+        data: &[u8],
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_put(data) {
+                TryPut::Stored => return Ok(()),
+                TryPut::Closed => return Err(QueueState::Closed),
+                TryPut::Full if !block => return Err(QueueState::Full),
+                TryPut::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_claim_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<SpscClaimedMessage<'_>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_get_claim() {
+                SpscTryGetClaim::Loaded(data) => return Ok(data),
+                SpscTryGetClaim::Closed => return Err(QueueState::Closed),
+                SpscTryGetClaim::Empty if !block => return Err(QueueState::Empty),
+                SpscTryGetClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+}
+
+enum QueueState {
+    Empty,
+    Full,
+    Closed,
+}
+
+impl QueueState {
+    fn into_pyerr(self, py: Python<'_>) -> PyErr {
+        match self {
+            QueueState::Empty => queue_empty(py),
+            QueueState::Full => queue_full(py),
+            QueueState::Closed => runtime_error("queue is closed"),
+        }
+    }
+}
