@@ -30,6 +30,27 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(2), [b"ccc"])
         q.close()
 
+    def test_put_many_repeated_list_round_trips_in_fifo_order(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload] * 3), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
+    def test_put_many_repeated_prefix_then_mixed_round_trips(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload, payload, b"zz"]), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"zz"])
+        q.close()
+
+    def test_put_many_repeated_tuple_round_trips_in_fifo_order(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many((payload, payload, payload)), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
     def test_put_many_repeated_round_trips_in_fifo_order(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         self.assertEqual(q.put_many_repeated(b"xy", 3), 3)
@@ -315,6 +336,27 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.put_many([b"a", b"bb", b"ccc"]), 3)
         self.assertEqual(q.get_many(2), [b"a", b"bb"])
         self.assertEqual(q.get_many(2), [b"ccc"])
+        q.close()
+
+    def test_put_many_repeated_list_round_trips_in_fifo_order(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload] * 3), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
+    def test_put_many_repeated_prefix_then_mixed_round_trips(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload, payload, b"zz"]), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"zz"])
+        q.close()
+
+    def test_put_many_repeated_tuple_round_trips_in_fifo_order(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        payload = b"xy"
+        self.assertEqual(q.put_many((payload, payload, payload)), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
         q.close()
 
     def test_put_many_repeated_round_trips_in_fifo_order(self) -> None:

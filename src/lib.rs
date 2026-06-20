@@ -4,6 +4,7 @@ mod fixed_spsc_queue;
 mod fixed_spsc_ring;
 mod layout;
 mod queue;
+mod repeated_payload;
 mod ring;
 mod shared_memory;
 mod spsc_queue;

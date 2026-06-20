@@ -1,4 +1,5 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
+use crate::repeated_payload::{repeated_bytes_batch, RepeatedPayload};
 use crate::ring::{deadline, wait_once, TryGetMany, TryPut, TryPutMany};
 use crate::spsc_ring::{
     SpscBatchPayload, SpscClaimedMessage, SpscClaimedMessages, SpscRing, SpscTryGetClaim,
@@ -104,9 +105,27 @@ impl SpscQueue {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
+        if let Some(batch) = repeated_bytes_batch(messages, self.ring.slot_size())? {
+            let deadline = deadline(timeout);
+            let result = py.detach(|| {
+                self.put_many_repeated_loop(
+                    batch.payload.ptr(),
+                    batch.payload.len(),
+                    batch.count,
+                    block,
+                    deadline,
+                )
+            });
+            drop(batch.owner);
+            return result.map_err(|state: QueueState| state.into_pyerr(py));
+        }
         let capacity_hint = sequence_capacity_hint(messages);
-        let mut owners: Vec<Py<PyBytes>> = Vec::with_capacity(capacity_hint);
-        let mut payloads: Vec<SpscBatchPayload> = Vec::with_capacity(capacity_hint);
+        let mut first_owner: Option<Py<PyBytes>> = None;
+        let mut owners: Vec<Py<PyBytes>> = Vec::new();
+        let mut payloads: Vec<SpscBatchPayload> = Vec::new();
+        let mut repeated_payload: Option<RepeatedPayload> = None;
+        let mut repeated_count = 0;
+        let mut all_payloads_same = true;
         for item in messages.try_iter()? {
             let item = item?;
             let bytes = item.cast::<PyBytes>()?;
@@ -118,17 +137,55 @@ impl SpscQueue {
                     self.ring.slot_size()
                 )));
             }
+            let payload = RepeatedPayload::new(data.as_ptr() as usize, data.len());
+            if all_payloads_same {
+                if let Some(first_payload) = repeated_payload {
+                    if first_payload.matches(payload.ptr(), payload.len()) {
+                        repeated_count += 1;
+                        continue;
+                    }
+                    all_payloads_same = false;
+                    payloads.reserve(capacity_hint.max(repeated_count + 1));
+                    owners.reserve(capacity_hint.max(repeated_count + 1));
+                    payloads.resize(
+                        repeated_count,
+                        SpscBatchPayload {
+                            ptr: first_payload.ptr(),
+                            len: first_payload.len(),
+                        },
+                    );
+                    if let Some(owner) = first_owner.take() {
+                        owners.push(owner);
+                    }
+                } else {
+                    repeated_payload = Some(payload);
+                    repeated_count = 1;
+                    first_owner = Some(bytes.clone().unbind());
+                    continue;
+                }
+            }
             payloads.push(SpscBatchPayload {
-                ptr: data.as_ptr() as usize,
-                len: data.len(),
+                ptr: payload.ptr(),
+                len: payload.len(),
             });
             owners.push(bytes.clone().unbind());
         }
-        let count = payloads.len();
+        let count = if all_payloads_same {
+            repeated_count
+        } else {
+            payloads.len()
+        };
         let deadline = deadline(timeout);
-        let payloads_addr = payloads.as_ptr() as usize;
-        let result =
-            py.detach(|| self.put_many_payloads_loop(payloads_addr, count, block, deadline));
+        let result = if all_payloads_same {
+            let payload = repeated_payload.unwrap_or(RepeatedPayload::new(0, 0));
+            py.detach(|| {
+                self.put_many_repeated_loop(payload.ptr(), payload.len(), count, block, deadline)
+            })
+        } else {
+            let payloads_addr = payloads.as_ptr() as usize;
+            py.detach(|| self.put_many_payloads_loop(payloads_addr, count, block, deadline))
+        };
+        drop(first_owner);
         drop(owners);
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
