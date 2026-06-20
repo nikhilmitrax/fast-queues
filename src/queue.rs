@@ -5,7 +5,7 @@ use crate::ring::{
 };
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
-use pyo3::types::{PyByteArray, PyBytes, PyType};
+use pyo3::types::{PyBytes, PyType};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -148,16 +148,23 @@ impl Queue {
     pub fn get_into(
         &self,
         py: Python<'_>,
-        buffer: &Bound<'_, PyByteArray>,
+        buffer: &Bound<'_, PyAny>,
         block: bool,
         timeout: Option<f64>,
     ) -> PyResult<usize> {
-        if buffer.len() < self.ring.slot_size() {
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        if buffer.len_bytes() < self.ring.slot_size() {
             return Err(value_error(format!(
                 "buffer length {} is smaller than slot_size {}",
-                buffer.len(),
+                buffer.len_bytes(),
                 self.ring.slot_size()
             )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
         }
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
@@ -167,8 +174,14 @@ impl Queue {
             let data = py
                 .detach(|| self.get_loop(block, deadline))
                 .map_err(|state| state.into_pyerr(py))?;
-            unsafe {
-                buffer.as_bytes_mut()[..data.len()].copy_from_slice(&data);
+            if !data.is_empty() {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        buffer.buf_ptr() as *mut u8,
+                        data.len(),
+                    );
+                }
             }
             return Ok(data.len());
         }
@@ -178,8 +191,10 @@ impl Queue {
             .map_err(|state| state.into_pyerr(py))?;
         let data = claim.as_slice();
         let len = data.len();
-        unsafe {
-            buffer.as_bytes_mut()[..len].copy_from_slice(data);
+        if len > 0 {
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.buf_ptr() as *mut u8, len);
+            }
         }
         drop(claim);
         Ok(len)

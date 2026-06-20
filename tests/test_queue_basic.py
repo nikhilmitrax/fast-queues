@@ -42,6 +42,31 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:length], b"abc")
         q.close()
 
+    def test_get_into_accepts_writable_memoryview(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        storage = bytearray(8)
+        length = q.get_into(memoryview(storage))
+        self.assertEqual(length, 3)
+        self.assertEqual(storage[:length], b"abc")
+        q.close()
+
+    def test_get_into_rejects_readonly_buffer_without_consuming_message(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "buffer must be writable"):
+            q.get_into(memoryview(bytes(8)))
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_get_into_rejects_non_contiguous_buffer_without_consuming_message(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "buffer must be C-contiguous"):
+            q.get_into(memoryview(bytearray(16))[::2])
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
     def test_get_into_works_with_capacity_one_queue(self) -> None:
         q = Queue(capacity=1, slot_size=8)
         q.put(b"abc")

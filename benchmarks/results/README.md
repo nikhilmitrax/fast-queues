@@ -17,5 +17,5 @@ Recorded local runs:
 - `local-mpsc-64b.json`: 20,000-message MPSC topology run with 64-byte payloads.
 - `local-mpmc-64b.json`: 20,000-message MPMC topology run with 64-byte payloads.
 - `local-spsc-payload-sweep.json`: SPSC sweep covering 8 B, 64 B, 1 KiB, 4 KiB, and 64 KiB payloads.
-- `local-get-into-64k.json`: SPSC comparison of normal `get()` versus reusable-buffer `get_into(bytearray)` for 64 KiB payloads.
+- `local-get-into-64k.json`: SPSC comparison of normal `get()` versus reusable-buffer `get_into(bytearray)` and `get_into(memoryview(bytearray))` for 64 KiB payloads.
 - `local-put-from-64k.json`: SPSC comparison of prebuilt `bytes`, `put(bytes(bytearray))`, and reusable-buffer `put_from(bytearray)` producer paths for 64 KiB payloads.

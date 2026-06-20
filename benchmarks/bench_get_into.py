@@ -54,6 +54,20 @@ def _get_into_consumer(
         q.get_into(buffer)
 
 
+def _get_into_memoryview_consumer(
+    q,
+    count: int,
+    slot_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = bytearray(slot_size)
+    view = memoryview(buffer)
+    for _ in range(count):
+        q.get_into(view)
+
+
 def _bench_mode(
     receive_mode: str,
     messages: int,
@@ -72,6 +86,11 @@ def _bench_mode(
     elif receive_mode == "get_into":
         consumer = ctx.Process(
             target=_get_into_consumer,
+            args=(q, messages, slot_size, start_event, ready_q),
+        )
+    elif receive_mode == "get_into_memoryview":
+        consumer = ctx.Process(
+            target=_get_into_memoryview_consumer,
             args=(q, messages, slot_size, start_event, ready_q),
         )
     else:
@@ -131,7 +150,7 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for mode in ("bytes", "get_into")
+        for mode in ("bytes", "get_into", "get_into_memoryview")
     ]
 
     if args.json_only:
