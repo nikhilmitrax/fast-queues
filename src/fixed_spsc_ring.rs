@@ -1,0 +1,370 @@
+use crate::layout::{Header, PaddedAtomicU64, CACHE_LINE, MAGIC, VERSION};
+use crate::ring::{TryGet, TryGetMany, TryPut, TryPutMany};
+use crate::shared_memory::SharedMemory;
+use std::mem::size_of;
+use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+
+struct FixedLayout {
+    capacity: usize,
+    record_size: usize,
+    payload_offset: usize,
+    total_len: usize,
+}
+
+pub struct FixedSpscRing {
+    memory: SharedMemory,
+    layout: FixedLayout,
+    enqueue_pos: AtomicU64,
+    dequeue_pos: AtomicU64,
+}
+
+unsafe impl Send for FixedSpscRing {}
+unsafe impl Sync for FixedSpscRing {}
+
+impl FixedSpscRing {
+    pub fn create(capacity: usize, record_size: usize) -> Result<Self, String> {
+        let layout = FixedLayout::new(capacity, record_size)?;
+        let memory = SharedMemory::create(layout.total_len)?;
+        unsafe {
+            initialize_region(memory.as_mut_slice().as_mut_ptr(), &layout);
+        }
+        Ok(Self {
+            memory,
+            layout,
+            enqueue_pos: AtomicU64::new(0),
+            dequeue_pos: AtomicU64::new(0),
+        })
+    }
+
+    pub fn open(name: &str, capacity: usize, record_size: usize) -> Result<Self, String> {
+        let layout = FixedLayout::new(capacity, record_size)?;
+        let memory = SharedMemory::open(name, layout.total_len)?;
+        let (enqueue_pos, dequeue_pos) = unsafe {
+            let header = &*header_ptr(memory.as_mut_slice().as_mut_ptr());
+            validate_header(header, &layout)?;
+            (
+                header.enqueue_pos.value.load(Ordering::Acquire),
+                header.dequeue_pos.value.load(Ordering::Acquire),
+            )
+        };
+        Ok(Self {
+            memory,
+            layout,
+            enqueue_pos: AtomicU64::new(enqueue_pos),
+            dequeue_pos: AtomicU64::new(dequeue_pos),
+        })
+    }
+
+    pub fn descriptor(&self) -> (&str, usize, usize) {
+        (
+            self.memory.name(),
+            self.layout.capacity,
+            self.layout.record_size,
+        )
+    }
+
+    pub fn capacity(&self) -> usize {
+        self.layout.capacity
+    }
+
+    pub fn record_size(&self) -> usize {
+        self.layout.record_size
+    }
+
+    pub fn close(&self) {
+        unsafe {
+            (*self.header()).closed.store(1, Ordering::Release);
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        unsafe { (*self.header()).closed.load(Ordering::Acquire) != 0 }
+    }
+
+    pub fn qsize(&self) -> usize {
+        unsafe {
+            let header = &*self.header();
+            let enq = header.enqueue_pos.value.load(Ordering::Acquire);
+            let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+            enq.saturating_sub(deq).min(self.layout.capacity as u64) as usize
+        }
+    }
+
+    pub fn try_put(&self, data: &[u8]) -> TryPut {
+        assert_eq!(data.len(), self.layout.record_size, "payload must be fixed");
+        match unsafe { self.try_put_many_from_ptr(data.as_ptr(), 1) } {
+            TryPutMany::Stored(1) => TryPut::Stored,
+            TryPutMany::Stored(_) => TryPut::Full,
+            TryPutMany::Full => TryPut::Full,
+            TryPutMany::Closed => TryPut::Closed,
+        }
+    }
+
+    pub unsafe fn try_put_many_from_ptr(
+        &self,
+        source: *const u8,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        unsafe {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+            let used = enqueue_pos.saturating_sub(dequeue_pos);
+            let available = (self.layout.capacity as u64).saturating_sub(used) as usize;
+            if available == 0 {
+                return TryPutMany::Full;
+            }
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
+
+            copy_records_into_ring(self.base(), &self.layout, enqueue_pos, source, claim_count);
+
+            let next_pos = enqueue_pos + claim_count as u64;
+            self.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .enqueue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryPutMany::Stored(claim_count)
+        }
+    }
+
+    pub fn try_get(&self) -> TryGet {
+        let mut out = vec![0_u8; self.layout.record_size];
+        match unsafe { self.try_get_many_into_ptr(out.as_mut_ptr(), 1) } {
+            TryGetMany::Loaded(1) => TryGet::Loaded(out),
+            TryGetMany::Loaded(_) => TryGet::Empty,
+            TryGetMany::Empty => TryGet::Empty,
+            TryGetMany::Closed => TryGet::Closed,
+            TryGetMany::PayloadTooLarge(_) => unreachable!("fixed record size is validated"),
+        }
+    }
+
+    pub unsafe fn try_get_many_into_ptr(&self, target: *mut u8, max_messages: usize) -> TryGetMany {
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let enqueue_pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
+            let available = enqueue_pos.saturating_sub(dequeue_pos) as usize;
+            if available == 0 {
+                return TryGetMany::Empty;
+            }
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
+
+            copy_records_from_ring(self.base(), &self.layout, dequeue_pos, target, claim_count);
+
+            let next_pos = dequeue_pos + claim_count as u64;
+            self.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryGetMany::Loaded(claim_count)
+        }
+    }
+
+    fn header(&self) -> *mut Header {
+        unsafe { header_ptr(self.base()) }
+    }
+
+    fn base(&self) -> *mut u8 {
+        unsafe { self.memory.as_mut_slice().as_mut_ptr() }
+    }
+}
+
+impl FixedLayout {
+    fn new(capacity: usize, record_size: usize) -> Result<Self, String> {
+        if capacity == 0 {
+            return Err("capacity must be greater than 0".to_string());
+        }
+        if capacity > u32::MAX as usize {
+            return Err("capacity must fit in u32".to_string());
+        }
+        if record_size == 0 {
+            return Err("record_size must be greater than 0".to_string());
+        }
+        if record_size > u32::MAX as usize {
+            return Err("record_size must fit in u32".to_string());
+        }
+        let payload_offset = align_up(size_of::<Header>(), CACHE_LINE);
+        let payload_len = checked_mul(capacity, record_size)?;
+        let total_len = payload_offset
+            .checked_add(payload_len)
+            .ok_or_else(|| "shared memory size overflow".to_string())?;
+        Ok(Self {
+            capacity,
+            record_size,
+            payload_offset,
+            total_len,
+        })
+    }
+}
+
+unsafe fn initialize_region(base: *mut u8, layout: &FixedLayout) {
+    unsafe {
+        header_ptr(base).write(Header {
+            magic: MAGIC,
+            version: VERSION,
+            capacity: layout.capacity as u32,
+            slot_size: layout.record_size as u32,
+            flags: 1,
+            enqueue_pos: PaddedAtomicU64 {
+                value: AtomicU64::new(0),
+                pad: [0; 56],
+            },
+            dequeue_pos: PaddedAtomicU64 {
+                value: AtomicU64::new(0),
+                pad: [0; 56],
+            },
+            closed: AtomicU8::new(0),
+            reserved: [0; 63],
+        });
+    }
+}
+
+unsafe fn validate_header(header: &Header, layout: &FixedLayout) -> Result<(), String> {
+    if header.magic != MAGIC {
+        return Err("shared memory magic mismatch".to_string());
+    }
+    if header.version != VERSION {
+        return Err("shared memory version mismatch".to_string());
+    }
+    if header.capacity as usize != layout.capacity {
+        return Err("shared memory capacity mismatch".to_string());
+    }
+    if header.slot_size as usize != layout.record_size {
+        return Err("shared memory record_size mismatch".to_string());
+    }
+    Ok(())
+}
+
+unsafe fn header_ptr(base: *mut u8) -> *mut Header {
+    base as *mut Header
+}
+
+unsafe fn payload_ptr(base: *mut u8, layout: &FixedLayout, index: usize) -> *mut u8 {
+    unsafe { base.add(layout.payload_offset + index * layout.record_size) }
+}
+
+unsafe fn copy_records_into_ring(
+    base: *mut u8,
+    layout: &FixedLayout,
+    start_pos: u64,
+    source: *const u8,
+    count: usize,
+) {
+    if layout.record_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        let start_index = (start_pos % layout.capacity as u64) as usize;
+        let first_count = count.min(layout.capacity - start_index);
+        let first_bytes = first_count * layout.record_size;
+        std::ptr::copy_nonoverlapping(source, payload_ptr(base, layout, start_index), first_bytes);
+        let second_count = count - first_count;
+        if second_count > 0 {
+            std::ptr::copy_nonoverlapping(
+                source.add(first_bytes),
+                payload_ptr(base, layout, 0),
+                second_count * layout.record_size,
+            );
+        }
+    }
+}
+
+unsafe fn copy_records_from_ring(
+    base: *mut u8,
+    layout: &FixedLayout,
+    start_pos: u64,
+    target: *mut u8,
+    count: usize,
+) {
+    if layout.record_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        let start_index = (start_pos % layout.capacity as u64) as usize;
+        let first_count = count.min(layout.capacity - start_index);
+        let first_bytes = first_count * layout.record_size;
+        std::ptr::copy_nonoverlapping(payload_ptr(base, layout, start_index), target, first_bytes);
+        let second_count = count - first_count;
+        if second_count > 0 {
+            std::ptr::copy_nonoverlapping(
+                payload_ptr(base, layout, 0),
+                target.add(first_bytes),
+                second_count * layout.record_size,
+            );
+        }
+    }
+}
+
+fn align_up(value: usize, align: usize) -> usize {
+    (value + align - 1) & !(align - 1)
+}
+
+fn checked_mul(left: usize, right: usize) -> Result<usize, String> {
+    left.checked_mul(right)
+        .ok_or_else(|| "shared memory size overflow".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_spsc_ring_wraparound_preserves_fifo_order() {
+        let ring = FixedSpscRing::create(2, 4).expect("ring");
+        assert!(matches!(ring.try_put(b"aaaa"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"bbbb"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"cccc"), TryPut::Full));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aaaa"),
+            TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        assert!(matches!(ring.try_put(b"cccc"), TryPut::Stored));
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bbbb"),
+            TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cccc"),
+            TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn fixed_spsc_bulk_paths_copy_contiguous_records() {
+        let ring = FixedSpscRing::create(4, 2).expect("ring");
+        let packed = *b"aabbcc";
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(packed.as_ptr(), 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let mut buffer = [0_u8; 4];
+        assert!(matches!(
+            unsafe { ring.try_get_many_into_ptr(buffer.as_mut_ptr(), 2) },
+            TryGetMany::Loaded(2)
+        ));
+        assert_eq!(&buffer, b"aabb");
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+}

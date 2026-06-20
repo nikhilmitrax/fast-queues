@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 
-from fast_multiprocessing import Queue, SpscQueue
+from fast_multiprocessing import FixedSpscQueue, Queue, SpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
 
 try:
@@ -167,7 +167,8 @@ def _bench_mode(
     slot_size: int,
 ) -> BatchBenchResult:
     ctx = mp.get_context("spawn")
-    q = queue_factory(capacity=capacity, slot_size=slot_size)
+    q = queue_factory(capacity, slot_size, payload_size)
+    actual_slot_size = int(getattr(q, "slot_size", slot_size))
     payload = b"x" * payload_size
     start_event = ctx.Event()
     ready_q = ctx.Queue()
@@ -191,7 +192,7 @@ def _bench_mode(
         )
         consumer = ctx.Process(
             target=_batch_into_consumer,
-            args=(q, messages, batch_size, slot_size, start_event, ready_q),
+            args=(q, messages, batch_size, actual_slot_size, start_event, ready_q),
         )
     elif mode == "batch_into_count":
         producer = ctx.Process(
@@ -200,7 +201,7 @@ def _bench_mode(
         )
         consumer = ctx.Process(
             target=_batch_into_count_consumer,
-            args=(q, messages, batch_size, slot_size, start_event, ready_q),
+            args=(q, messages, batch_size, actual_slot_size, start_event, ready_q),
         )
     elif mode == "batch_from_into_count":
         producer = ctx.Process(
@@ -209,7 +210,7 @@ def _bench_mode(
         )
         consumer = ctx.Process(
             target=_batch_into_count_consumer,
-            args=(q, messages, batch_size, slot_size, start_event, ready_q),
+            args=(q, messages, batch_size, actual_slot_size, start_event, ready_q),
         )
     elif mode == "batch_from_packed_into_count":
         producer = ctx.Process(
@@ -255,7 +256,7 @@ def _bench_mode(
         messages=messages,
         batch_size=batch_size,
         capacity=capacity,
-        slot_size=slot_size,
+        slot_size=actual_slot_size,
         seconds=seconds,
         messages_per_second=messages / seconds,
         mib_per_second=mib / seconds,
@@ -274,7 +275,7 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int)
     parser.add_argument("--batch-size", type=int, default=64)
-    parser.add_argument("--queue", choices=["all", "queue", "spsc"], default="all")
+    parser.add_argument("--queue", choices=["all", "queue", "spsc", "fixed-spsc"], default="all")
     parser.add_argument(
         "--mode",
         choices=[
@@ -299,13 +300,58 @@ def main() -> None:
         raise ValueError("slot_size must be greater than or equal to payload_size")
 
     queue_factories = [
-        ("fast_multiprocessing.Queue", Queue),
-        ("fast_multiprocessing.SpscQueue", SpscQueue),
+        (
+            "fast_multiprocessing.Queue",
+            lambda capacity, slot_size, payload_size: Queue(
+                capacity=capacity,
+                slot_size=slot_size,
+            ),
+        ),
+        (
+            "fast_multiprocessing.SpscQueue",
+            lambda capacity, slot_size, payload_size: SpscQueue(
+                capacity=capacity,
+                slot_size=slot_size,
+            ),
+        ),
+        (
+            "fast_multiprocessing.FixedSpscQueue",
+            lambda capacity, slot_size, payload_size: FixedSpscQueue(
+                capacity=capacity,
+                record_size=payload_size,
+            ),
+        ),
     ]
     if args.queue == "queue":
-        queue_factories = [("fast_multiprocessing.Queue", Queue)]
+        queue_factories = [
+            (
+                "fast_multiprocessing.Queue",
+                lambda capacity, slot_size, payload_size: Queue(
+                    capacity=capacity,
+                    slot_size=slot_size,
+                ),
+            )
+        ]
     elif args.queue == "spsc":
-        queue_factories = [("fast_multiprocessing.SpscQueue", SpscQueue)]
+        queue_factories = [
+            (
+                "fast_multiprocessing.SpscQueue",
+                lambda capacity, slot_size, payload_size: SpscQueue(
+                    capacity=capacity,
+                    slot_size=slot_size,
+                ),
+            )
+        ]
+    elif args.queue == "fixed-spsc":
+        queue_factories = [
+            (
+                "fast_multiprocessing.FixedSpscQueue",
+                lambda capacity, slot_size, payload_size: FixedSpscQueue(
+                    capacity=capacity,
+                    record_size=payload_size,
+                ),
+            )
+        ]
 
     modes = [
         "single",

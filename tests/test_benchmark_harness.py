@@ -196,7 +196,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
         )
         self.assertEqual(
             {record["queue"] for record in records},
-            {"fast_multiprocessing.Queue", "fast_multiprocessing.SpscQueue"},
+            {
+                "fast_multiprocessing.Queue",
+                "fast_multiprocessing.SpscQueue",
+                "fast_multiprocessing.FixedSpscQueue",
+            },
         )
         for record in records:
             self.assertEqual(record["batch_size"], 4)
@@ -308,6 +312,63 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "4",
                 "--queue",
                 "queue",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["slot_size"], 8)
+
+    def test_batch_benchmark_can_run_fixed_spsc_queue(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "fixed-spsc",
+                "--mode",
+                "batch_from_fixed_into_count_unchecked",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["queue"], "fast_multiprocessing.FixedSpscQueue")
+        self.assertEqual(records[0]["mode"], "batch_from_fixed_into_count_unchecked")
+
+    def test_batch_benchmark_uses_payload_sized_records_for_fixed_spsc(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--slot-size",
+                "16",
+                "--batch-size",
+                "4",
+                "--queue",
+                "fixed-spsc",
                 "--mode",
                 "batch_from_fixed_into_count_unchecked",
                 "--json-only",
