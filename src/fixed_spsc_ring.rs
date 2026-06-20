@@ -18,6 +18,12 @@ pub struct FixedSpscRing {
     layout: FixedLayout,
     enqueue_pos: AtomicU64,
     dequeue_pos: AtomicU64,
+    cached_enqueue_pos: AtomicU64,
+    cached_dequeue_pos: AtomicU64,
+    #[cfg(test)]
+    enqueue_refresh_count: AtomicU64,
+    #[cfg(test)]
+    dequeue_refresh_count: AtomicU64,
 }
 
 pub enum FixedSpscTryGetClaim<'a> {
@@ -48,6 +54,12 @@ impl FixedSpscRing {
             layout,
             enqueue_pos: AtomicU64::new(0),
             dequeue_pos: AtomicU64::new(0),
+            cached_enqueue_pos: AtomicU64::new(0),
+            cached_dequeue_pos: AtomicU64::new(0),
+            #[cfg(test)]
+            enqueue_refresh_count: AtomicU64::new(0),
+            #[cfg(test)]
+            dequeue_refresh_count: AtomicU64::new(0),
         })
     }
 
@@ -67,6 +79,12 @@ impl FixedSpscRing {
             layout,
             enqueue_pos: AtomicU64::new(enqueue_pos),
             dequeue_pos: AtomicU64::new(dequeue_pos),
+            cached_enqueue_pos: AtomicU64::new(enqueue_pos),
+            cached_dequeue_pos: AtomicU64::new(dequeue_pos),
+            #[cfg(test)]
+            enqueue_refresh_count: AtomicU64::new(0),
+            #[cfg(test)]
+            dequeue_refresh_count: AtomicU64::new(0),
         })
     }
 
@@ -128,9 +146,7 @@ impl FixedSpscRing {
         }
         unsafe {
             let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
-            let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
-            let used = enqueue_pos.saturating_sub(dequeue_pos);
-            let available = (self.layout.capacity as u64).saturating_sub(used) as usize;
+            let available = self.available_for_put(enqueue_pos);
             if available == 0 {
                 return TryPutMany::Full;
             }
@@ -165,20 +181,17 @@ impl FixedSpscRing {
         if self.is_closed() {
             return FixedSpscTryGetClaim::Closed;
         }
-        unsafe {
-            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
-            let enqueue_pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
-            if enqueue_pos.saturating_sub(dequeue_pos) == 0 {
-                return FixedSpscTryGetClaim::Empty;
-            }
-            let index = (dequeue_pos % self.layout.capacity as u64) as usize;
-            FixedSpscTryGetClaim::Loaded(FixedSpscClaimedRecord {
-                ring: self,
-                index,
-                pos: dequeue_pos,
-                released: false,
-            })
+        let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+        if self.available_for_get(dequeue_pos) == 0 {
+            return FixedSpscTryGetClaim::Empty;
         }
+        let index = (dequeue_pos % self.layout.capacity as u64) as usize;
+        FixedSpscTryGetClaim::Loaded(FixedSpscClaimedRecord {
+            ring: self,
+            index,
+            pos: dequeue_pos,
+            released: false,
+        })
     }
 
     pub unsafe fn try_get_many_into_ptr(&self, target: *mut u8, max_messages: usize) -> TryGetMany {
@@ -190,8 +203,7 @@ impl FixedSpscRing {
         }
         unsafe {
             let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
-            let enqueue_pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
-            let available = enqueue_pos.saturating_sub(dequeue_pos) as usize;
+            let available = self.available_for_get(dequeue_pos);
             if available == 0 {
                 return TryGetMany::Empty;
             }
@@ -215,6 +227,61 @@ impl FixedSpscRing {
 
     fn base(&self) -> *mut u8 {
         unsafe { self.memory.as_mut_slice().as_mut_ptr() }
+    }
+
+    fn available_for_put(&self, enqueue_pos: u64) -> usize {
+        let capacity = self.layout.capacity as u64;
+        let cached_dequeue_pos = self.cached_dequeue_pos.load(Ordering::Relaxed);
+        let mut used = enqueue_pos.saturating_sub(cached_dequeue_pos);
+        if used >= capacity {
+            let refreshed_dequeue_pos = self.refresh_cached_dequeue_pos();
+            used = enqueue_pos.saturating_sub(refreshed_dequeue_pos);
+            if used >= capacity {
+                return 0;
+            }
+        }
+        (capacity - used) as usize
+    }
+
+    fn available_for_get(&self, dequeue_pos: u64) -> usize {
+        let capacity = self.layout.capacity as u64;
+        let cached_enqueue_pos = self.cached_enqueue_pos.load(Ordering::Relaxed);
+        let mut available = cached_enqueue_pos.saturating_sub(dequeue_pos);
+        if available == 0 {
+            let refreshed_enqueue_pos = self.refresh_cached_enqueue_pos();
+            available = refreshed_enqueue_pos.saturating_sub(dequeue_pos);
+        }
+        available.min(capacity) as usize
+    }
+
+    fn refresh_cached_dequeue_pos(&self) -> u64 {
+        #[cfg(test)]
+        self.dequeue_refresh_count.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            let pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+            self.cached_dequeue_pos.store(pos, Ordering::Relaxed);
+            pos
+        }
+    }
+
+    fn refresh_cached_enqueue_pos(&self) -> u64 {
+        #[cfg(test)]
+        self.enqueue_refresh_count.fetch_add(1, Ordering::Relaxed);
+        unsafe {
+            let pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
+            self.cached_enqueue_pos.store(pos, Ordering::Relaxed);
+            pos
+        }
+    }
+
+    #[cfg(test)]
+    fn test_dequeue_refresh_count(&self) -> u64 {
+        self.dequeue_refresh_count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn test_enqueue_refresh_count(&self) -> u64 {
+        self.enqueue_refresh_count.load(Ordering::Relaxed)
     }
 }
 
@@ -455,5 +522,55 @@ mod tests {
             TryGet::Empty => panic!("expected replacement message"),
             TryGet::Closed => panic!("queue should be open"),
         }
+    }
+
+    #[test]
+    fn fixed_spsc_put_refreshes_consumer_cursor_only_when_locally_full() {
+        let ring = FixedSpscRing::create(2, 4).expect("ring");
+        assert_eq!(ring.test_dequeue_refresh_count(), 0);
+
+        assert!(matches!(ring.try_put(b"aaaa"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"bbbb"), TryPut::Stored));
+        assert_eq!(ring.test_dequeue_refresh_count(), 0);
+
+        assert!(matches!(ring.try_put(b"cccc"), TryPut::Full));
+        assert_eq!(ring.test_dequeue_refresh_count(), 1);
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aaaa"),
+            TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+
+        assert!(matches!(ring.try_put(b"cccc"), TryPut::Stored));
+        assert_eq!(ring.test_dequeue_refresh_count(), 2);
+    }
+
+    #[test]
+    fn fixed_spsc_get_refreshes_producer_cursor_only_when_locally_empty() {
+        let ring = FixedSpscRing::create(2, 4).expect("ring");
+
+        assert!(matches!(ring.try_claim_get(), FixedSpscTryGetClaim::Empty));
+        assert_eq!(ring.test_enqueue_refresh_count(), 1);
+
+        assert!(matches!(ring.try_put(b"aaaa"), TryPut::Stored));
+        assert!(matches!(ring.try_put(b"bbbb"), TryPut::Stored));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aaaa"),
+            TryGet::Empty => panic!("expected first message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        assert_eq!(ring.test_enqueue_refresh_count(), 2);
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bbbb"),
+            TryGet::Empty => panic!("expected second message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        assert_eq!(ring.test_enqueue_refresh_count(), 2);
+
+        assert!(matches!(ring.try_claim_get(), FixedSpscTryGetClaim::Empty));
+        assert_eq!(ring.test_enqueue_refresh_count(), 3);
     }
 }
