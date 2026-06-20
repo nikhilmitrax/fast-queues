@@ -1,7 +1,7 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::ring::{deadline, wait_once, SharedRing, TryGet, TryPut};
+use crate::ring::{deadline, wait_once, ClaimedMessage, SharedRing, TryGet, TryGetClaim, TryPut};
 use pyo3::prelude::*;
-use pyo3::types::PyType;
+use pyo3::types::{PyBytes, PyType};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -76,13 +76,24 @@ impl Queue {
     }
 
     #[pyo3(signature = (block = true, timeout = None))]
-    pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Vec<u8>> {
+    pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        py.detach(|| self.get_loop(block, deadline))
-            .map_err(|state| state.into_pyerr(py))
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            return Ok(PyBytes::new(py, &data).unbind());
+        }
+
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        let data = PyBytes::new(py, claim.as_slice()).unbind();
+        drop(claim);
+        Ok(data)
     }
 
     pub fn qsize(&self) -> usize {
@@ -134,6 +145,28 @@ impl Queue {
                 TryGet::Closed => return Err(QueueState::Closed),
                 TryGet::Empty if !block => return Err(QueueState::Empty),
                 TryGet::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_claim_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<ClaimedMessage<'_>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_get_claim() {
+                TryGetClaim::Loaded(data) => return Ok(data),
+                TryGetClaim::Closed => return Err(QueueState::Closed),
+                TryGetClaim::Empty if !block => return Err(QueueState::Empty),
+                TryGetClaim::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }
