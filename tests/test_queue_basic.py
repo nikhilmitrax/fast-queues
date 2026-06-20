@@ -66,6 +66,26 @@ class QueueBasicTests(unittest.TestCase):
             q.get(block=False)
         q.close()
 
+    def test_put_many_from_packed_buffer_round_trips_fixed_size_messages(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(bytearray(b"aabbcc"), 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
+        self.assertEqual(q.put_many_from(b"ddeeff", 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"dd", b"ee", b"ff"])
+        q.close()
+
+    def test_put_many_from_rejects_invalid_inputs_without_writing(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from(bytearray(b"abcd"), 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
+            q.put_many_from(bytearray(b"abcde"), 5, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from(bytearray(b"abc"), 2, 2)
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
+        q.close()
+
     def test_put_from_accepts_reusable_bytearray(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         payload = bytearray(b"abc")
@@ -231,6 +251,26 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.put_many([b"a", b"bb", b"ccc"]), 3)
         self.assertEqual(q.get_many(2), [b"a", b"bb"])
         self.assertEqual(q.get_many(2), [b"ccc"])
+        q.close()
+
+    def test_put_many_from_packed_buffer_round_trips_fixed_size_messages(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(bytearray(b"aabbcc"), 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
+        self.assertEqual(q.put_many_from(b"ddeeff", 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"dd", b"ee", b"ff"])
+        q.close()
+
+    def test_put_many_from_rejects_invalid_inputs_without_writing(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=4)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from(bytearray(b"abcd"), 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
+            q.put_many_from(bytearray(b"abcde"), 5, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from(bytearray(b"abc"), 2, 2)
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
         q.close()
 
     def test_get_many_into_copies_messages_into_fixed_slots(self) -> None:

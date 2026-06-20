@@ -184,7 +184,13 @@ class BenchmarkHarnessTests(unittest.TestCase):
         records = json.loads(completed.stdout)
         self.assertEqual(
             {record["mode"] for record in records},
-            {"single", "batch", "batch_into", "batch_into_count"},
+            {
+                "single",
+                "batch",
+                "batch_into",
+                "batch_into_count",
+                "batch_from_into_count",
+            },
         )
         self.assertEqual(
             {record["queue"] for record in records},

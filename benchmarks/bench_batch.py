@@ -53,6 +53,23 @@ def _batch_producer(
         remaining -= n
 
 
+def _batch_from_producer(
+    q,
+    payload: bytes,
+    count: int,
+    batch_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = payload * batch_size
+    remaining = count
+    while remaining:
+        n = min(batch_size, remaining)
+        q.put_many_from(buffer, len(payload), n)
+        remaining -= n
+
+
 def _batch_consumer(
     q,
     count: int,
@@ -145,6 +162,15 @@ def _bench_mode(
             target=_batch_into_count_consumer,
             args=(q, messages, batch_size, slot_size, start_event, ready_q),
         )
+    elif mode == "batch_from_into_count":
+        producer = ctx.Process(
+            target=_batch_from_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_into_count_consumer,
+            args=(q, messages, batch_size, slot_size, start_event, ready_q),
+        )
     else:
         raise ValueError(f"unknown mode {mode}")
 
@@ -213,7 +239,13 @@ def main() -> None:
             ("fast_multiprocessing.Queue", Queue),
             ("fast_multiprocessing.SpscQueue", SpscQueue),
         )
-        for mode in ("single", "batch", "batch_into", "batch_into_count")
+        for mode in (
+            "single",
+            "batch",
+            "batch_into",
+            "batch_into_count",
+            "batch_from_into_count",
+        )
     ]
 
     if args.json_only:

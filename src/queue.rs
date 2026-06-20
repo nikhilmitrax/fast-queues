@@ -192,6 +192,85 @@ impl Queue {
             .map_err(|state| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
+    pub fn put_many_from(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if payload_size > self.ring.slot_size() {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                payload_size,
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = payload_size
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let source = buffer.buf_ptr() as *const u8;
+        let deadline = deadline(timeout);
+        if buffer.readonly() {
+            let source_addr = source as usize;
+            let result = py.detach(|| {
+                for index in 0..max_messages {
+                    let payload = if payload_size == 0 {
+                        &[]
+                    } else {
+                        unsafe {
+                            std::slice::from_raw_parts(
+                                (source_addr + index * payload_size) as *const u8,
+                                payload_size,
+                            )
+                        }
+                    };
+                    self.put_loop(payload, block, deadline)?;
+                }
+                Ok(max_messages)
+            });
+            return result.map_err(|state: QueueState| state.into_pyerr(py));
+        }
+
+        for index in 0..max_messages {
+            let mut claim = py
+                .detach(|| self.put_claim_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            if payload_size > 0 {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        source.add(index * payload_size),
+                        claim.as_mut_slice().as_mut_ptr(),
+                        payload_size,
+                    );
+                }
+            }
+            claim.publish(payload_size);
+        }
+        Ok(max_messages)
+    }
+
     #[pyo3(signature = (block = true, timeout = None))]
     pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
         if timeout.is_some() && !block {

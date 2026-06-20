@@ -5,10 +5,23 @@ use crate::ring::TryPut;
 use crate::shared_memory::SharedMemory;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub enum SpscTryPutClaim<'a> {
+    Claimed(SpscClaimedSlot<'a>),
+    Full,
+    Closed,
+}
+
 pub enum SpscTryGetClaim<'a> {
     Loaded(SpscClaimedMessage<'a>),
     Empty,
     Closed,
+}
+
+pub struct SpscClaimedSlot<'a> {
+    ring: &'a SpscRing,
+    index: usize,
+    pos: u64,
+    published: bool,
 }
 
 pub struct SpscClaimedMessage<'a> {
@@ -101,8 +114,19 @@ impl SpscRing {
             data.len() <= self.layout.slot_size,
             "payload exceeds slot_size"
         );
+        let mut claim = match self.try_claim_put() {
+            SpscTryPutClaim::Claimed(claim) => claim,
+            SpscTryPutClaim::Full => return TryPut::Full,
+            SpscTryPutClaim::Closed => return TryPut::Closed,
+        };
+        claim.as_mut_slice()[..data.len()].copy_from_slice(data);
+        claim.publish(data.len());
+        TryPut::Stored
+    }
+
+    pub fn try_claim_put(&self) -> SpscTryPutClaim<'_> {
         if self.is_closed() {
-            return TryPut::Closed;
+            return SpscTryPutClaim::Closed;
         }
         unsafe {
             let header = &*self.header();
@@ -113,22 +137,17 @@ impl SpscRing {
                 self.cached_dequeue_pos
                     .store(dequeue_pos, Ordering::Relaxed);
                 if enqueue_pos.saturating_sub(dequeue_pos) >= self.layout.capacity as u64 {
-                    return TryPut::Full;
+                    return SpscTryPutClaim::Full;
                 }
             }
 
             let index = (enqueue_pos % self.layout.capacity as u64) as usize;
-            let payload = payload_ptr(self.base(), &self.layout, index);
-            if !data.is_empty() {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), payload, data.len());
-            }
-            let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
-            slot.len.store(data.len() as u32, Ordering::Relaxed);
-            header
-                .enqueue_pos
-                .value
-                .store(enqueue_pos + 1, Ordering::Release);
-            TryPut::Stored
+            SpscTryPutClaim::Claimed(SpscClaimedSlot {
+                ring: self,
+                index,
+                pos: enqueue_pos,
+                published: false,
+            })
         }
     }
 
@@ -184,6 +203,47 @@ impl SpscRing {
 
     fn base(&self) -> *mut u8 {
         unsafe { self.memory.as_mut_slice().as_mut_ptr() }
+    }
+}
+
+impl SpscClaimedSlot<'_> {
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe {
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, self.index);
+            std::slice::from_raw_parts_mut(payload, self.ring.layout.slot_size)
+        }
+    }
+
+    pub fn publish(mut self, len: usize) {
+        self.publish_inner(len);
+    }
+
+    fn publish_inner(&mut self, len: usize) {
+        if self.published {
+            return;
+        }
+        assert!(
+            len <= self.ring.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        unsafe {
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, self.index);
+            slot.len.store(len as u32, Ordering::Relaxed);
+            let header = &*self.ring.header();
+            header
+                .enqueue_pos
+                .value
+                .store(self.pos + 1, Ordering::Release);
+        }
+        self.published = true;
+    }
+}
+
+impl Drop for SpscClaimedSlot<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            self.publish_inner(0);
+        }
     }
 }
 
