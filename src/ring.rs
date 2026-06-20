@@ -108,9 +108,11 @@ impl SharedRing {
             let header = &*self.header();
             loop {
                 let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
-                let deq = header.dequeue_pos.value.load(Ordering::Acquire);
-                if pos.saturating_sub(deq) >= capacity {
-                    return TryPut::Full;
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPut::Full;
+                    }
                 }
                 let index = (pos % capacity) as usize;
                 let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
