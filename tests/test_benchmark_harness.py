@@ -186,8 +186,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
             {record["mode"] for record in records},
             {"single", "batch", "batch_into", "batch_into_count"},
         )
+        self.assertEqual(
+            {record["queue"] for record in records},
+            {"fast_multiprocessing.Queue", "fast_multiprocessing.SpscQueue"},
+        )
         for record in records:
-            self.assertEqual(record["queue"], "fast_multiprocessing.Queue")
             self.assertEqual(record["batch_size"], 4)
             self.assertGreater(record["messages_per_second"], 0.0)
             self.assertIn(record["fast_multiprocessing_build_profile"], {"debug", "release"})

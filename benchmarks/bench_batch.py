@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 
-from fast_multiprocessing import Queue
+from fast_multiprocessing import Queue, SpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
 
 try:
@@ -100,6 +100,8 @@ def _batch_into_count_consumer(
 
 
 def _bench_mode(
+    queue_name: str,
+    queue_factory,
     mode: str,
     messages: int,
     payload_size: int,
@@ -108,7 +110,7 @@ def _bench_mode(
     slot_size: int,
 ) -> BatchBenchResult:
     ctx = mp.get_context("spawn")
-    q = Queue(capacity=capacity, slot_size=slot_size)
+    q = queue_factory(capacity=capacity, slot_size=slot_size)
     payload = b"x" * payload_size
     start_event = ctx.Event()
     ready_q = ctx.Queue()
@@ -163,7 +165,7 @@ def _bench_mode(
     ready_q.close()
     mib = (messages * payload_size) / (1024 * 1024)
     return BatchBenchResult(
-        queue="fast_multiprocessing.Queue",
+        queue=queue_name,
         mode=mode,
         payload_size=payload_size,
         messages=messages,
@@ -197,6 +199,8 @@ def main() -> None:
     records = [
         asdict(
             _bench_mode(
+                queue_name,
+                queue_factory,
                 mode,
                 args.messages,
                 args.payload_size,
@@ -204,6 +208,10 @@ def main() -> None:
                 args.capacity,
                 args.slot_size,
             )
+        )
+        for queue_name, queue_factory in (
+            ("fast_multiprocessing.Queue", Queue),
+            ("fast_multiprocessing.SpscQueue", SpscQueue),
         )
         for mode in ("single", "batch", "batch_into", "batch_into_count")
     ]

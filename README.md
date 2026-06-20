@@ -50,6 +50,8 @@ Run the batch API benchmark:
 python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacity 4096 --slot-size 1024 --batch-size 64
 ```
 
+The batch benchmark includes both `Queue` and `SpscQueue`.
+
 Run all correctness tests:
 
 ```bash
@@ -89,4 +91,4 @@ For consumers that can reuse a receive buffer, `Queue.get_into(bytearray_or_memo
 
 For producers that fill a reusable mutable buffer, `Queue.put_from(bytearray_or_memoryview)` accepts Python buffer-protocol inputs and snapshots the payload into the queue. Contiguous buffers reserve a queue slot first and copy directly into shared memory, avoiding the `bytes(buffer)` allocation and extra copy. In `benchmarks/results/local-put-from-64k.json`, the 64 KiB SPSC run records about 18.3 GiB/s with `put_from(bytearray)` versus about 15.1 GiB/s for `put(bytes(buffer))`; a prebuilt immutable `bytes` payload also records about 18.3 GiB/s.
 
-For workloads that can batch small messages, `Queue.put_many([...])`, `Queue.get_many(max_messages)`, `Queue.get_many_into(buffer, max_messages)`, and `Queue.get_many_into_count(buffer, max_messages)` reduce Python/Rust call overhead while preserving per-message FIFO order. In `benchmarks/results/local-batch-64b.json`, the 64-byte SPSC run records about 19.1 million messages/s with reusable-buffer batched receives, about 18.5 million messages/s with batched `bytes` receives, and about 12.7 million messages/s with single-message `put()` and `get()`.
+For workloads that can batch small messages, `Queue` and `SpscQueue` support `put_many([...])`, `get_many(max_messages)`, `get_many_into(buffer, max_messages)`, and `get_many_into_count(buffer, max_messages)` while preserving per-message FIFO order. In `benchmarks/results/local-batch-64b.json`, the 64-byte SPSC run records the general `Queue` at about 21.3 million messages/s with batched `bytes` receives versus about 12.3 million messages/s for single-message `put()` and `get()`. The same run records `SpscQueue` at about 18.2 million messages/s with reusable-buffer batched receives versus about 12.0 million messages/s for single-message `put()` and `get()`.

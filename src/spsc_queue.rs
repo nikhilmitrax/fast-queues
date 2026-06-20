@@ -1,10 +1,38 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
 use crate::ring::{deadline, wait_once, TryPut};
 use crate::spsc_ring::{SpscClaimedMessage, SpscRing, SpscTryGetClaim};
+use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Clone, Copy)]
+struct BatchPayload {
+    ptr: usize,
+    len: usize,
+}
+
+impl BatchPayload {
+    unsafe fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
+    }
+}
+
+fn copy_claim_into_slot(
+    target: *mut u8,
+    slot_size: usize,
+    index: usize,
+    claim: &SpscClaimedMessage<'_>,
+) {
+    let data = claim.as_slice();
+    if data.is_empty() {
+        return;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), target.add(index * slot_size), data.len());
+    }
+}
 
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct SpscQueue {
@@ -76,6 +104,48 @@ impl SpscQueue {
             .map_err(|state| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (messages, block = true, timeout = None))]
+    pub fn put_many(
+        &self,
+        py: Python<'_>,
+        messages: &Bound<'_, PyAny>,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let mut owners: Vec<Py<PyBytes>> = Vec::new();
+        let mut payloads: Vec<BatchPayload> = Vec::new();
+        for item in messages.try_iter()? {
+            let item = item?;
+            let bytes = item.cast::<PyBytes>()?;
+            let data = bytes.as_bytes();
+            if data.len() > self.ring.slot_size() {
+                return Err(value_error(format!(
+                    "payload length {} exceeds slot_size {}",
+                    data.len(),
+                    self.ring.slot_size()
+                )));
+            }
+            payloads.push(BatchPayload {
+                ptr: data.as_ptr() as usize,
+                len: data.len(),
+            });
+            owners.push(bytes.clone().unbind());
+        }
+        let count = payloads.len();
+        let deadline = deadline(timeout);
+        let result = py.detach(|| {
+            for payload in &payloads {
+                self.put_loop(unsafe { payload.as_slice() }, block, deadline)?;
+            }
+            Ok(count)
+        });
+        drop(owners);
+        result.map_err(|state: QueueState| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (block = true, timeout = None))]
     pub fn get(&self, py: Python<'_>, block: bool, timeout: Option<f64>) -> PyResult<Py<PyBytes>> {
         if timeout.is_some() && !block {
@@ -88,6 +158,156 @@ impl SpscQueue {
         let data = PyBytes::new(py, claim.as_slice()).unbind();
         drop(claim);
         Ok(data)
+    }
+
+    #[pyo3(signature = (max_messages, block = true, timeout = None))]
+    pub fn get_many(
+        &self,
+        py: Python<'_>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<Py<PyBytes>>> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        let mut out = Vec::with_capacity(max_messages);
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        out.push(PyBytes::new(py, claim.as_slice()).unbind());
+        drop(claim);
+
+        while out.len() < max_messages {
+            match self.ring.try_get_claim() {
+                SpscTryGetClaim::Loaded(claim) => {
+                    out.push(PyBytes::new(py, claim.as_slice()).unbind());
+                    drop(claim);
+                }
+                SpscTryGetClaim::Empty | SpscTryGetClaim::Closed => break,
+            }
+        }
+        Ok(out)
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<usize>> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self
+            .ring
+            .slot_size()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let deadline = deadline(timeout);
+        let mut lengths = Vec::with_capacity(max_messages);
+        let target = buffer.buf_ptr() as *mut u8;
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
+        lengths.push(claim.as_slice().len());
+        drop(claim);
+
+        while lengths.len() < max_messages {
+            match self.ring.try_get_claim() {
+                SpscTryGetClaim::Loaded(claim) => {
+                    let index = lengths.len();
+                    copy_claim_into_slot(target, self.ring.slot_size(), index, &claim);
+                    lengths.push(claim.as_slice().len());
+                    drop(claim);
+                }
+                SpscTryGetClaim::Empty | SpscTryGetClaim::Closed => break,
+            }
+        }
+        Ok(lengths)
+    }
+
+    #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
+    pub fn get_many_into_count(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let required_len = self
+            .ring
+            .slot_size()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer.len_bytes() < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer.len_bytes(),
+                required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let deadline = deadline(timeout);
+        let target = buffer.buf_ptr() as *mut u8;
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
+        drop(claim);
+
+        let mut count = 1;
+        while count < max_messages {
+            match self.ring.try_get_claim() {
+                SpscTryGetClaim::Loaded(claim) => {
+                    copy_claim_into_slot(target, self.ring.slot_size(), count, &claim);
+                    count += 1;
+                    drop(claim);
+                }
+                SpscTryGetClaim::Empty | SpscTryGetClaim::Closed => break,
+            }
+        }
+        Ok(count)
     }
 
     pub fn qsize(&self) -> usize {
