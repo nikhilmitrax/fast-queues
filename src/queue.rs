@@ -5,7 +5,7 @@ use crate::ring::{
 };
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyType};
+use pyo3::types::{PyBytes, PyList, PyTuple, PyType};
 use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,6 +13,16 @@ use std::time::Instant;
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct Queue {
     ring: Arc<SharedRing>,
+}
+
+fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
+    if let Ok(list) = messages.cast::<PyList>() {
+        return list.len();
+    }
+    if let Ok(tuple) = messages.cast::<PyTuple>() {
+        return tuple.len();
+    }
+    0
 }
 
 #[pymethods]
@@ -91,8 +101,9 @@ impl Queue {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
-        let mut owners: Vec<Py<PyBytes>> = Vec::new();
-        let mut payloads: Vec<SharedBatchPayload> = Vec::new();
+        let capacity_hint = sequence_capacity_hint(messages);
+        let mut owners: Vec<Py<PyBytes>> = Vec::with_capacity(capacity_hint);
+        let mut payloads: Vec<SharedBatchPayload> = Vec::with_capacity(capacity_hint);
         for item in messages.try_iter()? {
             let item = item?;
             let bytes = item.cast::<PyBytes>()?;
