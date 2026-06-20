@@ -65,6 +65,27 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"c")
         q.close()
 
+    def test_get_timeout_raises_empty_after_waiting(self) -> None:
+        q = Queue(capacity=1, slot_size=16)
+        with self.assertRaises(std_queue.Empty):
+            q.get(timeout=0.01)
+        q.close()
+
+    def test_put_timeout_raises_full_after_waiting(self) -> None:
+        q = Queue(capacity=1, slot_size=16)
+        q.put(b"x")
+        with self.assertRaises(std_queue.Full):
+            q.put(b"y", timeout=0.01)
+        q.close()
+
+    def test_timeout_with_nonblocking_mode_is_rejected(self) -> None:
+        q = Queue(capacity=1, slot_size=16)
+        with self.assertRaisesRegex(ValueError, "timeout is invalid when block is false"):
+            q.get(block=False, timeout=0.01)
+        with self.assertRaisesRegex(ValueError, "timeout is invalid when block is false"):
+            q.put(b"x", block=False, timeout=0.01)
+        q.close()
+
 
 if __name__ == "__main__":
     unittest.main()
