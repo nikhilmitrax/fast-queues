@@ -1,5 +1,6 @@
 mod error;
 mod queue;
+mod shared_memory;
 
 use pyo3::prelude::*;
 
