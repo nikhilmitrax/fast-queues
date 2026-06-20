@@ -214,6 +214,43 @@ impl FixedSpscRing {
         }
     }
 
+    pub unsafe fn try_put_many_repeated_from_ptr(
+        &self,
+        source: *const u8,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        unsafe {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            let available = self.available_for_put(enqueue_pos);
+            if available == 0 {
+                return TryPutMany::Full;
+            }
+            let claim_count = max_messages.min(available).min(self.layout.capacity);
+
+            copy_repeated_record_into_ring(
+                self.base(),
+                &self.layout,
+                enqueue_pos,
+                source,
+                claim_count,
+            );
+
+            let next_pos = enqueue_pos + claim_count as u64;
+            self.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .enqueue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryPutMany::Stored(claim_count)
+        }
+    }
+
     #[cfg(test)]
     pub fn try_get(&self) -> TryGet {
         let claim = match self.try_claim_get() {
@@ -550,6 +587,58 @@ unsafe fn copy_records_from_ptr_array(
     }
 }
 
+unsafe fn copy_repeated_record_into_ring(
+    base: *mut u8,
+    layout: &FixedLayout,
+    start_pos: u64,
+    source: *const u8,
+    count: usize,
+) {
+    if layout.record_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        let start_index = (start_pos % layout.capacity as u64) as usize;
+        let first_count = count.min(layout.capacity - start_index);
+        fill_repeated_records(
+            payload_ptr(base, layout, start_index),
+            source,
+            layout.record_size,
+            first_count,
+        );
+        let second_count = count - first_count;
+        if second_count > 0 {
+            fill_repeated_records(
+                payload_ptr(base, layout, 0),
+                source,
+                layout.record_size,
+                second_count,
+            );
+        }
+    }
+}
+
+unsafe fn fill_repeated_records(
+    target: *mut u8,
+    source: *const u8,
+    record_size: usize,
+    count: usize,
+) {
+    if record_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(source, target, record_size);
+        let mut filled = 1;
+        while filled < count {
+            let copy_records = filled.min(count - filled);
+            let copy_bytes = copy_records * record_size;
+            std::ptr::copy_nonoverlapping(target, target.add(filled * record_size), copy_bytes);
+            filled += copy_records;
+        }
+    }
+}
+
 unsafe fn copy_records_from_ring(
     base: *mut u8,
     layout: &FixedLayout,
@@ -635,6 +724,22 @@ mod tests {
             TryGet::Empty => panic!("expected remaining message"),
             TryGet::Closed => panic!("queue should be open"),
         }
+    }
+
+    #[test]
+    fn fixed_spsc_repeated_put_publishes_identical_records() {
+        let ring = FixedSpscRing::create(4, 2).expect("ring");
+        let record = *b"xy";
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_repeated_from_ptr(record.as_ptr(), 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let mut buffer = [0_u8; 6];
+        let loaded = unsafe { ring.try_get_many_into_ptr(buffer.as_mut_ptr(), 3) };
+        assert!(matches!(loaded, TryGetMany::Loaded(3)));
+        assert_eq!(&buffer, b"xyxyxy");
     }
 
     #[test]

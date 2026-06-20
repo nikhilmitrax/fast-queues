@@ -428,6 +428,82 @@ impl SharedRing {
         }
     }
 
+    pub unsafe fn try_put_many_fixed_repeated_from_ptr(
+        &self,
+        source: *const u8,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                copy_repeated_fixed_records_into_slots(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    source,
+                    claim_count,
+                );
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
     pub unsafe fn try_put_fixed_from_ptr(&self, source: *const u8) -> TryPut {
         if self.is_closed() {
             return TryPut::Closed;
@@ -1278,6 +1354,58 @@ unsafe fn copy_fixed_records_from_ptr_array(
     }
 }
 
+unsafe fn copy_repeated_fixed_records_into_slots(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    source: *const u8,
+    count: usize,
+) {
+    if count == 0 {
+        return;
+    }
+    unsafe {
+        let start_index = (start_pos % layout.capacity as u64) as usize;
+        let first_count = count.min(layout.capacity - start_index);
+        fill_repeated_records(
+            payload_ptr(base, layout, start_index),
+            source,
+            layout.slot_size,
+            first_count,
+        );
+        let second_count = count - first_count;
+        if second_count > 0 {
+            fill_repeated_records(
+                payload_ptr(base, layout, 0),
+                source,
+                layout.slot_size,
+                second_count,
+            );
+        }
+    }
+}
+
+unsafe fn fill_repeated_records(
+    target: *mut u8,
+    source: *const u8,
+    record_size: usize,
+    count: usize,
+) {
+    if record_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(source, target, record_size);
+        let mut filled = 1;
+        while filled < count {
+            let copy_records = filled.min(count - filled);
+            let copy_bytes = copy_records * record_size;
+            std::ptr::copy_nonoverlapping(target, target.add(filled * record_size), copy_bytes);
+            filled += copy_records;
+        }
+    }
+}
+
 pub fn wait_once(iteration: u32) {
     if iteration < WAIT_SPIN_ITERATIONS {
         std::hint::spin_loop();
@@ -1426,6 +1554,23 @@ mod tests {
 
         drop(claim);
         assert!(matches!(ring.try_put(b"dd"), TryPut::Stored));
+    }
+
+    #[test]
+    fn bulk_fixed_repeated_put_publishes_identical_records() {
+        let ring = SharedRing::create(4, 2).expect("ring");
+        let record = *b"xy";
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_fixed_repeated_from_ptr(record.as_ptr(), 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let mut buffer = [0_u8; 6];
+        let loaded =
+            unsafe { ring.try_get_many_fixed_into_ptr_unchecked(buffer.as_mut_ptr(), 2, 3) };
+        assert!(matches!(loaded, TryGetMany::Loaded(3)));
+        assert_eq!(&buffer, b"xyxyxy");
     }
 
     #[test]

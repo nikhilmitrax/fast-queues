@@ -104,19 +104,31 @@ impl FixedQueue {
         let capacity_hint = sequence_capacity_hint(messages);
         let mut owners: Vec<Py<PyBytes>> = Vec::with_capacity(capacity_hint);
         let mut payload_ptrs: Vec<usize> = Vec::with_capacity(capacity_hint);
+        let mut repeated_payload_ptr: Option<usize> = None;
+        let mut all_payloads_same = true;
         for item in messages.try_iter()? {
             let item = item?;
             let bytes = item.cast::<PyBytes>()?;
             let data = bytes.as_bytes();
             self.validate_record_size(data.len())?;
-            payload_ptrs.push(data.as_ptr() as usize);
+            let payload_ptr = data.as_ptr() as usize;
+            if let Some(first_payload_ptr) = repeated_payload_ptr {
+                all_payloads_same &= payload_ptr == first_payload_ptr;
+            } else {
+                repeated_payload_ptr = Some(payload_ptr);
+            }
+            payload_ptrs.push(payload_ptr);
             owners.push(bytes.clone().unbind());
         }
         let count = payload_ptrs.len();
         let deadline = deadline(timeout);
-        let source_ptrs_addr = payload_ptrs.as_ptr() as usize;
-        let result =
-            py.detach(|| self.put_many_ptr_array_loop(source_ptrs_addr, count, block, deadline));
+        let result = if all_payloads_same {
+            let source_addr = repeated_payload_ptr.unwrap_or(0);
+            py.detach(|| self.put_many_repeated_loop(source_addr, count, block, deadline))
+        } else {
+            let source_ptrs_addr = payload_ptrs.as_ptr() as usize;
+            py.detach(|| self.put_many_ptr_array_loop(source_ptrs_addr, count, block, deadline))
+        };
         drop(owners);
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
@@ -411,6 +423,40 @@ impl FixedQueue {
             match unsafe {
                 self.ring
                     .try_put_many_fixed_from_ptr_array(source_ptrs, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    fn put_many_repeated_loop(
+        &self,
+        source_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        let source = source_addr as *const u8;
+        while written < max_messages {
+            match unsafe {
+                self.ring
+                    .try_put_many_fixed_repeated_from_ptr(source, max_messages - written)
             } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
