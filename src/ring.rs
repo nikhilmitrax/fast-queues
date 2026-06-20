@@ -36,6 +36,7 @@ pub enum TryGetMany {
     Loaded(usize),
     Empty,
     Closed,
+    PayloadTooLarge(usize),
 }
 
 pub enum TryGetClaim<'a> {
@@ -306,10 +307,6 @@ impl SharedRing {
         target_stride: usize,
         max_messages: usize,
     ) -> TryGetMany {
-        assert!(
-            target_stride >= self.layout.slot_size,
-            "target stride must fit slot_size"
-        );
         if max_messages == 0 {
             return TryGetMany::Loaded(0);
         }
@@ -318,6 +315,7 @@ impl SharedRing {
         }
         let capacity = self.layout.capacity as u64;
         let max_claim = max_messages.min(self.layout.capacity);
+        let check_payload_size = target_stride < self.layout.slot_size;
         unsafe {
             let header = &*self.header();
             loop {
@@ -330,6 +328,16 @@ impl SharedRing {
                     let seq = slot.sequence.load(Ordering::Acquire);
                     let diff = seq as i64 - (current + 1) as i64;
                     if diff == 0 {
+                        if check_payload_size
+                            && slot.len.load(Ordering::Relaxed) as usize > target_stride
+                        {
+                            if claim_count == 0 {
+                                return TryGetMany::PayloadTooLarge(
+                                    slot.len.load(Ordering::Relaxed) as usize,
+                                );
+                            }
+                            break;
+                        }
                         claim_count += 1;
                     } else if diff < 0 {
                         break;

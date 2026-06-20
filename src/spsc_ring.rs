@@ -281,10 +281,6 @@ impl SpscRing {
         target_stride: usize,
         max_messages: usize,
     ) -> TryGetMany {
-        assert!(
-            target_stride >= self.layout.slot_size,
-            "target stride must fit slot_size"
-        );
         if max_messages == 0 {
             return TryGetMany::Loaded(0);
         }
@@ -295,6 +291,7 @@ impl SpscRing {
             let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
             let capacity = self.layout.capacity as u64;
             let max_claim = max_messages.min(self.layout.capacity);
+            let check_payload_size = target_stride < self.layout.slot_size;
             let mut claim_count = 0;
             while claim_count < max_claim {
                 let current = dequeue_pos + claim_count as u64;
@@ -303,6 +300,16 @@ impl SpscRing {
                 let seq = slot.sequence.load(Ordering::Acquire);
                 let diff = seq as i64 - (current + 1) as i64;
                 if diff == 0 {
+                    if check_payload_size
+                        && slot.len.load(Ordering::Relaxed) as usize > target_stride
+                    {
+                        if claim_count == 0 {
+                            return TryGetMany::PayloadTooLarge(
+                                slot.len.load(Ordering::Relaxed) as usize
+                            );
+                        }
+                        break;
+                    }
                     claim_count += 1;
                 } else if diff < 0 {
                     break;

@@ -116,6 +116,26 @@ def _batch_into_count_consumer(
         remaining -= copied
 
 
+def _batch_packed_into_count_consumer(
+    q,
+    count: int,
+    batch_size: int,
+    payload_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    buffer = bytearray(batch_size * payload_size)
+    remaining = count
+    while remaining:
+        copied = q.get_many_into_packed_count(
+            buffer,
+            payload_size,
+            min(batch_size, remaining),
+        )
+        remaining -= copied
+
+
 def _bench_mode(
     queue_name: str,
     queue_factory,
@@ -170,6 +190,15 @@ def _bench_mode(
         consumer = ctx.Process(
             target=_batch_into_count_consumer,
             args=(q, messages, batch_size, slot_size, start_event, ready_q),
+        )
+    elif mode == "batch_from_packed_into_count":
+        producer = ctx.Process(
+            target=_batch_from_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_packed_into_count_consumer,
+            args=(q, messages, batch_size, payload_size, start_event, ready_q),
         )
     else:
         raise ValueError(f"unknown mode {mode}")
@@ -226,6 +255,7 @@ def main() -> None:
             "batch_into",
             "batch_into_count",
             "batch_from_into_count",
+            "batch_from_packed_into_count",
         ],
         default="all",
     )
@@ -250,6 +280,7 @@ def main() -> None:
         "batch_into",
         "batch_into_count",
         "batch_from_into_count",
+        "batch_from_packed_into_count",
     ]
     if args.mode != "all":
         modes = [args.mode]
@@ -277,10 +308,10 @@ def main() -> None:
 
     print(json.dumps(records, indent=2, sort_keys=True))
     print()
-    print(f"{'mode':10} {'batch':>8} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
+    print(f"{'mode':30} {'batch':>8} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
     for record in records:
         print(
-            f"{record['mode']:10} "
+            f"{record['mode']:30} "
             f"{record['batch_size']:8} "
             f"{record['messages_per_second']:14.0f} "
             f"{record['mib_per_second']:12.2f} "

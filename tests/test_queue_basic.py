@@ -44,6 +44,26 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:4], b"cccc")
         q.close()
 
+    def test_get_many_into_packed_count_copies_messages_contiguously(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put_many([b"aa", b"bb", b"cc"])
+        buffer = bytearray(4)
+        count = q.get_many_into_packed_count(buffer, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        count = q.get_many_into_packed_count(buffer, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        q.close()
+
+    def test_get_many_into_packed_count_rejects_too_small_stride_without_consuming(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "payload length 3 exceeds packed payload_size 2"):
+            q.get_many_into_packed_count(bytearray(2), 2, 1)
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
     def test_get_many_into_rejects_small_buffer_without_consuming_message(self) -> None:
         q = Queue(capacity=4, slot_size=4)
         q.put(b"abc")
@@ -297,6 +317,26 @@ class SpscQueueBasicTests(unittest.TestCase):
         count = q.get_many_into_count(buffer, 2)
         self.assertEqual(count, 1)
         self.assertEqual(buffer[:4], b"cccc")
+        q.close()
+
+    def test_get_many_into_packed_count_copies_messages_contiguously(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        q.put_many([b"aa", b"bb", b"cc"])
+        buffer = bytearray(4)
+        count = q.get_many_into_packed_count(buffer, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        count = q.get_many_into_packed_count(buffer, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        q.close()
+
+    def test_get_many_into_packed_count_rejects_too_small_stride_without_consuming(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "payload length 3 exceeds packed payload_size 2"):
+            q.get_many_into_packed_count(bytearray(2), 2, 1)
+        self.assertEqual(q.get(), b"abc")
         q.close()
 
     def test_batch_operations_reject_invalid_inputs_without_consuming(self) -> None:
