@@ -464,6 +464,13 @@ class FixedQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
         q.close()
 
+    def test_put_many_repeated_fixed_prefix_then_mixed_round_trips(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload, payload, b"zz"]), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"zz"])
+        q.close()
+
     def test_put_many_from_and_fixed_get_copy_packed_records(self) -> None:
         q = FixedQueue(capacity=4, record_size=2)
         self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
@@ -540,6 +547,13 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         payload = b"xy"
         self.assertEqual(q.put_many([payload] * 3), 3)
         self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
+    def test_put_many_repeated_fixed_prefix_then_mixed_round_trips(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=2)
+        payload = b"xy"
+        self.assertEqual(q.put_many([payload, payload, b"zz"]), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"zz"])
         q.close()
 
     def test_put_many_from_and_fixed_get_copy_packed_records(self) -> None:

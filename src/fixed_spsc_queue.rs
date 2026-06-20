@@ -102,9 +102,11 @@ impl FixedSpscQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let capacity_hint = sequence_capacity_hint(messages);
-        let mut owners: Vec<Py<PyBytes>> = Vec::with_capacity(capacity_hint);
-        let mut payload_ptrs: Vec<usize> = Vec::with_capacity(capacity_hint);
+        let mut first_owner: Option<Py<PyBytes>> = None;
+        let mut owners: Vec<Py<PyBytes>> = Vec::new();
+        let mut payload_ptrs: Vec<usize> = Vec::new();
         let mut repeated_payload_ptr: Option<usize> = None;
+        let mut repeated_count = 0;
         let mut all_payloads_same = true;
         for item in messages.try_iter()? {
             let item = item?;
@@ -112,15 +114,34 @@ impl FixedSpscQueue {
             let data = bytes.as_bytes();
             self.validate_record_size(data.len())?;
             let payload_ptr = data.as_ptr() as usize;
-            if let Some(first_payload_ptr) = repeated_payload_ptr {
-                all_payloads_same &= payload_ptr == first_payload_ptr;
-            } else {
-                repeated_payload_ptr = Some(payload_ptr);
+            if all_payloads_same {
+                if let Some(first_payload_ptr) = repeated_payload_ptr {
+                    if payload_ptr == first_payload_ptr {
+                        repeated_count += 1;
+                        continue;
+                    }
+                    all_payloads_same = false;
+                    payload_ptrs.reserve(capacity_hint.max(repeated_count + 1));
+                    owners.reserve(capacity_hint.max(repeated_count + 1));
+                    payload_ptrs.resize(repeated_count, first_payload_ptr);
+                    if let Some(owner) = first_owner.take() {
+                        owners.push(owner);
+                    }
+                } else {
+                    repeated_payload_ptr = Some(payload_ptr);
+                    repeated_count = 1;
+                    first_owner = Some(bytes.clone().unbind());
+                    continue;
+                }
             }
             payload_ptrs.push(payload_ptr);
             owners.push(bytes.clone().unbind());
         }
-        let count = payload_ptrs.len();
+        let count = if all_payloads_same {
+            repeated_count
+        } else {
+            payload_ptrs.len()
+        };
         let deadline = deadline(timeout);
         let result = if all_payloads_same {
             let source_addr = repeated_payload_ptr.unwrap_or(0);
@@ -129,6 +150,7 @@ impl FixedSpscQueue {
             let source_ptrs_addr = payload_ptrs.as_ptr() as usize;
             py.detach(|| self.put_many_ptr_array_loop(source_ptrs_addr, count, block, deadline))
         };
+        drop(first_owner);
         drop(owners);
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
