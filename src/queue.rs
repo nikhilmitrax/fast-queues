@@ -1,29 +1,18 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
 use crate::ring::{
-    deadline, wait_once, ClaimedMessage, ClaimedSlot, SharedRing, TryGet, TryGetClaim, TryGetMany,
-    TryPut, TryPutClaim, TryPutMany,
+    deadline, wait_once, ClaimedMessage, ClaimedMessages, ClaimedSlot, SharedBatchPayload,
+    SharedRing, TryGet, TryGetClaim, TryGetMany, TryGetManyClaim, TryPut, TryPutClaim, TryPutMany,
 };
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
+use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
 
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct Queue {
     ring: Arc<SharedRing>,
-}
-
-#[derive(Clone, Copy)]
-struct BatchPayload {
-    ptr: usize,
-    len: usize,
-}
-
-impl BatchPayload {
-    unsafe fn as_slice(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
-    }
 }
 
 fn copy_claim_into_slot(
@@ -118,7 +107,7 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let mut owners: Vec<Py<PyBytes>> = Vec::new();
-        let mut payloads: Vec<BatchPayload> = Vec::new();
+        let mut payloads: Vec<SharedBatchPayload> = Vec::new();
         for item in messages.try_iter()? {
             let item = item?;
             let bytes = item.cast::<PyBytes>()?;
@@ -130,7 +119,7 @@ impl Queue {
                     self.ring.slot_size()
                 )));
             }
-            payloads.push(BatchPayload {
+            payloads.push(SharedBatchPayload {
                 ptr: data.as_ptr() as usize,
                 len: data.len(),
             });
@@ -138,12 +127,9 @@ impl Queue {
         }
         let count = payloads.len();
         let deadline = deadline(timeout);
-        let result = py.detach(|| {
-            for payload in &payloads {
-                self.put_loop(unsafe { payload.as_slice() }, block, deadline)?;
-            }
-            Ok(count)
-        });
+        let payloads_addr = payloads.as_ptr() as usize;
+        let result =
+            py.detach(|| self.put_many_payloads_loop(payloads_addr, count, block, deadline));
         drop(owners);
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
@@ -284,20 +270,13 @@ impl Queue {
         }
 
         let claim = py
-            .detach(|| self.get_claim_loop(block, deadline))
+            .detach(|| self.get_many_claim_loop(max_messages, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        out.push(PyBytes::new(py, claim.as_slice()).unbind());
-        drop(claim);
-
-        while out.len() < max_messages {
-            match self.ring.try_get_claim() {
-                TryGetClaim::Loaded(claim) => {
-                    out.push(PyBytes::new(py, claim.as_slice()).unbind());
-                    drop(claim);
-                }
-                TryGetClaim::Empty | TryGetClaim::Closed => break,
-            }
+        out.reserve(claim.len().saturating_sub(out.len()));
+        for index in 0..claim.len() {
+            out.push(PyBytes::new(py, claim.as_slice(index)).unbind());
         }
+        drop(claim);
         Ok(out)
     }
 
@@ -680,6 +659,41 @@ impl Queue {
         Ok(written)
     }
 
+    fn put_many_payloads_loop(
+        &self,
+        payloads_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        while written < max_messages {
+            let payloads = (payloads_addr + written * size_of::<SharedBatchPayload>())
+                as *const SharedBatchPayload;
+            match unsafe {
+                self.ring
+                    .try_put_many_from_payloads(payloads, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
     fn get_loop(&self, block: bool, deadline: Option<Instant>) -> Result<Vec<u8>, QueueState> {
         let mut iteration = 0;
         loop {
@@ -798,6 +812,29 @@ impl Queue {
                 TryGetClaim::Closed => return Err(QueueState::Closed),
                 TryGetClaim::Empty if !block => return Err(QueueState::Empty),
                 TryGetClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_many_claim_loop(
+        &self,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<ClaimedMessages<'_>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_get_many_claim(max_messages) {
+                TryGetManyClaim::Loaded(data) => return Ok(data),
+                TryGetManyClaim::Closed => return Err(QueueState::Closed),
+                TryGetManyClaim::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyClaim::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }

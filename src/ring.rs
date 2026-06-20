@@ -45,6 +45,18 @@ pub enum TryGetClaim<'a> {
     Closed,
 }
 
+pub enum TryGetManyClaim<'a> {
+    Loaded(ClaimedMessages<'a>),
+    Empty,
+    Closed,
+}
+
+#[derive(Clone, Copy)]
+pub struct SharedBatchPayload {
+    pub ptr: usize,
+    pub len: usize,
+}
+
 pub struct ClaimedMessage<'a> {
     ring: &'a SharedRing,
     index: usize,
@@ -58,6 +70,13 @@ pub struct ClaimedSlot<'a> {
     index: usize,
     pos: u64,
     published: bool,
+}
+
+pub struct ClaimedMessages<'a> {
+    ring: &'a SharedRing,
+    pos: u64,
+    count: usize,
+    released: bool,
 }
 
 pub struct SharedRing {
@@ -216,6 +235,89 @@ impl SharedRing {
                         );
                     }
                     slot.len.store(payload_size as u32, Ordering::Relaxed);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
+    pub unsafe fn try_put_many_from_payloads(
+        &self,
+        payloads: *const SharedBatchPayload,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let payload = payloads.add(offset).read();
+                    assert!(
+                        payload.len <= self.layout.slot_size,
+                        "payload exceeds slot_size"
+                    );
+                    if payload.len > 0 {
+                        let target = payload_ptr(self.base(), &self.layout, index);
+                        std::ptr::copy_nonoverlapping(
+                            payload.ptr as *const u8,
+                            target,
+                            payload.len,
+                        );
+                    }
+                    slot.len.store(payload.len as u32, Ordering::Relaxed);
                     slot.sequence.store(current + 1, Ordering::Release);
                 }
                 return TryPutMany::Stored(claim_count);
@@ -497,6 +599,68 @@ impl SharedRing {
         }
     }
 
+    pub fn try_get_many_claim(&self, max_messages: usize) -> TryGetManyClaim<'_> {
+        if max_messages == 0 {
+            return TryGetManyClaim::Loaded(ClaimedMessages {
+                ring: self,
+                pos: 0,
+                count: 0,
+                released: false,
+            });
+        }
+        if self.is_closed() {
+            return TryGetManyClaim::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.dequeue_pos.value.load(Ordering::Relaxed);
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - (current + 1) as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryGetManyClaim::Empty;
+                }
+                if header
+                    .dequeue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                return TryGetManyClaim::Loaded(ClaimedMessages {
+                    ring: self,
+                    pos,
+                    count: claim_count,
+                    released: false,
+                });
+            }
+        }
+    }
+
     fn header(&self) -> *mut Header {
         unsafe { header_ptr(self.base(), &self.layout) }
     }
@@ -563,6 +727,48 @@ impl ClaimedMessage<'_> {
             );
         }
         self.released = true;
+    }
+}
+
+impl ClaimedMessages<'_> {
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn as_slice(&self, offset: usize) -> &[u8] {
+        assert!(offset < self.count, "claimed message offset out of range");
+        let pos = self.pos + offset as u64;
+        let index = (pos % self.ring.layout.capacity as u64) as usize;
+        unsafe {
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, index);
+            let len = slot.len.load(Ordering::Relaxed) as usize;
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, index);
+            std::slice::from_raw_parts(payload, len)
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        unsafe {
+            for offset in 0..self.count {
+                let current = self.pos + offset as u64;
+                let index = (current % self.ring.layout.capacity as u64) as usize;
+                let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, index);
+                slot.sequence.store(
+                    current + self.ring.layout.capacity as u64,
+                    Ordering::Release,
+                );
+            }
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for ClaimedMessages<'_> {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -695,6 +901,82 @@ mod tests {
         match ring.try_get() {
             TryGet::Loaded(data) => assert_eq!(data, b"cc"),
             TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn bulk_put_from_payloads_preserves_variable_lengths() {
+        let ring = SharedRing::create(4, 4).expect("ring");
+        let first = *b"a";
+        let second = *b"bb";
+        let third = *b"ccc";
+        let payloads = [
+            SharedBatchPayload {
+                ptr: first.as_ptr() as usize,
+                len: 1,
+            },
+            SharedBatchPayload {
+                ptr: second.as_ptr() as usize,
+                len: 2,
+            },
+            SharedBatchPayload {
+                ptr: third.as_ptr() as usize,
+                len: 3,
+            },
+        ];
+
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_payloads(payloads.as_ptr(), payloads.len()) },
+            TryPutMany::Stored(3)
+        ));
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"a"),
+            TryGet::Empty => panic!("expected first message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bb"),
+            TryGet::Empty => panic!("expected second message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"ccc"),
+            TryGet::Empty => panic!("expected third message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn claimed_get_many_holds_slots_until_dropped() {
+        let ring = SharedRing::create(3, 4).expect("ring");
+        let payloads = *b"aabbcc";
+        assert!(matches!(
+            unsafe { ring.try_put_many_from_ptr(payloads.as_ptr(), 2, 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        let claim = match ring.try_get_many_claim(2) {
+            TryGetManyClaim::Loaded(claim) => claim,
+            TryGetManyClaim::Empty => panic!("expected messages"),
+            TryGetManyClaim::Closed => panic!("queue should be open"),
+        };
+        assert_eq!(claim.len(), 2);
+        assert_eq!(claim.as_slice(0), b"aa");
+        assert_eq!(claim.as_slice(1), b"bb");
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Full));
+
+        drop(claim);
+        assert!(matches!(ring.try_put(b"dd"), TryPut::Stored));
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"cc"),
+            TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"dd"),
+            TryGet::Empty => panic!("expected replacement message"),
             TryGet::Closed => panic!("queue should be open"),
         }
     }
