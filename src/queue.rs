@@ -15,21 +15,6 @@ pub struct Queue {
     ring: Arc<SharedRing>,
 }
 
-fn copy_claim_into_slot(
-    target: *mut u8,
-    slot_size: usize,
-    index: usize,
-    claim: &ClaimedMessage<'_>,
-) {
-    let data = claim.as_slice();
-    if data.is_empty() {
-        return;
-    }
-    unsafe {
-        std::ptr::copy_nonoverlapping(data.as_ptr(), target.add(index * slot_size), data.len());
-    }
-}
-
 #[pymethods]
 impl Queue {
     #[new]
@@ -316,38 +301,38 @@ impl Queue {
         }
 
         let deadline = deadline(timeout);
-        let mut lengths = Vec::with_capacity(max_messages);
-        let target = buffer.buf_ptr() as *mut u8;
+        let target_addr = buffer.buf_ptr() as usize;
         if self.ring.capacity() == 1 {
             let data = py
                 .detach(|| self.get_loop(block, deadline))
                 .map_err(|state| state.into_pyerr(py))?;
             if !data.is_empty() {
                 unsafe {
-                    std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+                    std::ptr::copy_nonoverlapping(
+                        data.as_ptr(),
+                        target_addr as *mut u8,
+                        data.len(),
+                    );
                 }
             }
-            lengths.push(data.len());
-            return Ok(lengths);
+            return Ok(vec![data.len()]);
         }
 
-        let claim = py
-            .detach(|| self.get_claim_loop(block, deadline))
+        let mut lengths = Vec::with_capacity(max_messages);
+        let lengths_addr = lengths.as_mut_ptr() as usize;
+        let copied = py
+            .detach(|| {
+                self.get_many_into_lengths_loop(
+                    target_addr,
+                    lengths_addr,
+                    max_messages,
+                    block,
+                    deadline,
+                )
+            })
             .map_err(|state| state.into_pyerr(py))?;
-        copy_claim_into_slot(target, self.ring.slot_size(), 0, &claim);
-        lengths.push(claim.as_slice().len());
-        drop(claim);
-
-        while lengths.len() < max_messages {
-            match self.ring.try_get_claim() {
-                TryGetClaim::Loaded(claim) => {
-                    let index = lengths.len();
-                    copy_claim_into_slot(target, self.ring.slot_size(), index, &claim);
-                    lengths.push(claim.as_slice().len());
-                    drop(claim);
-                }
-                TryGetClaim::Empty | TryGetClaim::Closed => break,
-            }
+        unsafe {
+            lengths.set_len(copied);
         }
         Ok(lengths)
     }
@@ -710,6 +695,51 @@ impl Queue {
                 }
             }
         }
+    }
+
+    fn get_many_into_lengths_loop(
+        &self,
+        target_addr: usize,
+        lengths_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut count = 0;
+        let mut iteration: u32 = 0;
+        let target_stride = self.ring.slot_size();
+        let mut target = target_addr as *mut u8;
+        let mut lengths = lengths_addr as *mut usize;
+        while count < max_messages {
+            match self.ring.try_get_claim() {
+                TryGetClaim::Loaded(claim) => {
+                    let data = claim.as_slice();
+                    unsafe {
+                        lengths.write(data.len());
+                        if !data.is_empty() {
+                            std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
+                        }
+                        target = target.add(target_stride);
+                        lengths = lengths.add(1);
+                    }
+                    drop(claim);
+                    count += 1;
+                    iteration = 0;
+                }
+                TryGetClaim::Closed if count > 0 => return Ok(count),
+                TryGetClaim::Closed => return Err(QueueState::Closed),
+                TryGetClaim::Empty if count > 0 => return Ok(count),
+                TryGetClaim::Empty if !block => return Err(QueueState::Empty),
+                TryGetClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(count)
     }
 
     fn get_many_into_count_loop(
