@@ -1,5 +1,9 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::ring::{deadline, wait_once, ClaimedMessage, SharedRing, TryGet, TryGetClaim, TryPut};
+use crate::ring::{
+    deadline, wait_once, ClaimedMessage, ClaimedSlot, SharedRing, TryGet, TryGetClaim, TryPut,
+    TryPutClaim,
+};
+use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyByteArray, PyBytes, PyType};
 use std::sync::Arc;
@@ -72,6 +76,50 @@ impl Queue {
         }
         let deadline = deadline(timeout);
         py.detach(|| self.put_loop(data, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (data, block = true, timeout = None))]
+    pub fn put_from(
+        &self,
+        py: Python<'_>,
+        data: &Bound<'_, PyAny>,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<()> {
+        let buffer = PyBuffer::<u8>::get(data)?;
+        let payload_len = buffer.len_bytes();
+        if payload_len > self.ring.slot_size() {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                payload_len,
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        if buffer.is_c_contiguous() {
+            let source = buffer.buf_ptr() as *const u8;
+            let mut claim = py
+                .detach(|| self.put_claim_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            if payload_len > 0 {
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        source,
+                        claim.as_mut_slice().as_mut_ptr(),
+                        payload_len,
+                    );
+                }
+            }
+            claim.publish(payload_len);
+            return Ok(());
+        }
+
+        let data = buffer.to_vec(py)?;
+        py.detach(|| self.put_loop(&data, block, deadline))
             .map_err(|state| state.into_pyerr(py))
     }
 
@@ -168,6 +216,28 @@ impl Queue {
                 TryPut::Closed => return Err(QueueState::Closed),
                 TryPut::Full if !block => return Err(QueueState::Full),
                 TryPut::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn put_claim_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<ClaimedSlot<'_>, QueueState> {
+        let mut iteration = 0;
+        loop {
+            match self.ring.try_claim_put() {
+                TryPutClaim::Claimed(claim) => return Ok(claim),
+                TryPutClaim::Closed => return Err(QueueState::Closed),
+                TryPutClaim::Full if !block => return Err(QueueState::Full),
+                TryPutClaim::Full => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Full);
                     }

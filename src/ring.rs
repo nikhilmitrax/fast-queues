@@ -14,6 +14,12 @@ pub enum TryPut {
     Closed,
 }
 
+pub enum TryPutClaim<'a> {
+    Claimed(ClaimedSlot<'a>),
+    Full,
+    Closed,
+}
+
 pub enum TryGet {
     Loaded(Vec<u8>),
     Empty,
@@ -32,6 +38,13 @@ pub struct ClaimedMessage<'a> {
     pos: u64,
     len: usize,
     released: bool,
+}
+
+pub struct ClaimedSlot<'a> {
+    ring: &'a SharedRing,
+    index: usize,
+    pos: u64,
+    published: bool,
 }
 
 pub struct SharedRing {
@@ -100,8 +113,23 @@ impl SharedRing {
     }
 
     pub fn try_put(&self, data: &[u8]) -> TryPut {
+        assert!(
+            data.len() <= self.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        let mut claim = match self.try_claim_put() {
+            TryPutClaim::Claimed(claim) => claim,
+            TryPutClaim::Full => return TryPut::Full,
+            TryPutClaim::Closed => return TryPut::Closed,
+        };
+        claim.as_mut_slice()[..data.len()].copy_from_slice(data);
+        claim.publish(data.len());
+        TryPut::Stored
+    }
+
+    pub fn try_claim_put(&self) -> TryPutClaim<'_> {
         if self.is_closed() {
-            return TryPut::Closed;
+            return TryPutClaim::Closed;
         }
         let capacity = self.layout.capacity as u64;
         unsafe {
@@ -111,7 +139,7 @@ impl SharedRing {
                 if capacity == 1 {
                     let deq = header.dequeue_pos.value.load(Ordering::Acquire);
                     if pos.saturating_sub(deq) >= capacity {
-                        return TryPut::Full;
+                        return TryPutClaim::Full;
                     }
                 }
                 let index = (pos % capacity) as usize;
@@ -125,14 +153,15 @@ impl SharedRing {
                         .compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed)
                         .is_ok()
                     {
-                        let payload = payload_ptr(self.base(), &self.layout, index);
-                        std::ptr::copy_nonoverlapping(data.as_ptr(), payload, data.len());
-                        slot.len.store(data.len() as u32, Ordering::Relaxed);
-                        slot.sequence.store(pos + 1, Ordering::Release);
-                        return TryPut::Stored;
+                        return TryPutClaim::Claimed(ClaimedSlot {
+                            ring: self,
+                            index,
+                            pos,
+                            published: false,
+                        });
                     }
                 } else if diff < 0 {
-                    return TryPut::Full;
+                    return TryPutClaim::Full;
                 } else {
                     std::hint::spin_loop();
                 }
@@ -223,6 +252,43 @@ impl SharedRing {
     }
 }
 
+impl ClaimedSlot<'_> {
+    pub fn as_mut_slice(&mut self) -> &mut [u8] {
+        unsafe {
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, self.index);
+            std::slice::from_raw_parts_mut(payload, self.ring.layout.slot_size)
+        }
+    }
+
+    pub fn publish(mut self, len: usize) {
+        self.publish_inner(len);
+    }
+
+    fn publish_inner(&mut self, len: usize) {
+        if self.published {
+            return;
+        }
+        assert!(
+            len <= self.ring.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        unsafe {
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, self.index);
+            slot.len.store(len as u32, Ordering::Relaxed);
+            slot.sequence.store(self.pos + 1, Ordering::Release);
+        }
+        self.published = true;
+    }
+}
+
+impl Drop for ClaimedSlot<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            self.publish_inner(0);
+        }
+    }
+}
+
 impl ClaimedMessage<'_> {
     pub fn as_slice(&self) -> &[u8] {
         unsafe {
@@ -292,5 +358,23 @@ mod tests {
 
         drop(claim);
         assert!(matches!(ring.try_put(b"ghi"), TryPut::Stored));
+    }
+
+    #[test]
+    fn claimed_put_publishes_written_payload_on_publish() {
+        let ring = SharedRing::create(2, 16).expect("ring");
+        let mut claim = match ring.try_claim_put() {
+            TryPutClaim::Claimed(claim) => claim,
+            TryPutClaim::Full => panic!("expected claimed slot"),
+            TryPutClaim::Closed => panic!("queue should be open"),
+        };
+        claim.as_mut_slice()[..3].copy_from_slice(b"abc");
+        claim.publish(3);
+
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"abc"),
+            TryGet::Empty => panic!("expected message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
     }
 }

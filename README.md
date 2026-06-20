@@ -36,6 +36,12 @@ Run the reusable receive-buffer benchmark:
 python3 benchmarks/bench_get_into.py --messages 4000 --payload-size 65536 --capacity 256 --slot-size 65536
 ```
 
+Run the reusable producer-buffer benchmark:
+
+```bash
+python3 benchmarks/bench_put_from.py --messages 4000 --payload-size 65536 --capacity 256 --slot-size 65536
+```
+
 Run all correctness tests:
 
 ```bash
@@ -72,3 +78,5 @@ Sequential topology runs in `benchmarks/results/local-spsc-64b.json`, `benchmark
 The recorded SPSC payload sweep in `benchmarks/results/local-spsc-payload-sweep.json` shows the fast queue ahead of Torch from 8-byte messages through 64 KiB messages. The 64 KiB run records about 19.5 GiB/s for `fast_multiprocessing.Queue` versus about 3.1 GiB/s for Torch, with round-trip p50 around 4.21 us and p99 around 33.00 us.
 
 For consumers that can reuse a receive buffer, `Queue.get_into(bytearray)` avoids allocating a new Python `bytes` object for each message and returns the payload length. In `benchmarks/results/local-get-into-64k.json`, the 64 KiB SPSC run records about 20.1 GiB/s with `get_into` versus about 19.6 GiB/s with normal `get()`.
+
+For producers that fill a reusable mutable buffer, `Queue.put_from(bytearray_or_memoryview)` accepts Python buffer-protocol inputs and snapshots the payload into the queue. Contiguous buffers reserve a queue slot first and copy directly into shared memory, avoiding the `bytes(buffer)` allocation and extra copy. In `benchmarks/results/local-put-from-64k.json`, the 64 KiB SPSC run records about 18.3 GiB/s with `put_from(bytearray)` versus about 15.1 GiB/s for `put(bytes(buffer))`; a prebuilt immutable `bytes` payload also records about 18.3 GiB/s.

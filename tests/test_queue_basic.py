@@ -11,6 +11,28 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"abc")
         q.close()
 
+    def test_put_from_accepts_reusable_bytearray(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        payload = bytearray(b"abc")
+        q.put_from(payload)
+        payload[:] = b"xyz"
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_put_from_accepts_memoryview(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        payload = bytearray(b"abc")
+        q.put_from(memoryview(payload))
+        payload[:] = b"xyz"
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_put_from_rejects_payload_larger_than_slot_size(self) -> None:
+        q = Queue(capacity=2, slot_size=3)
+        with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
+            q.put_from(bytearray(b"abcd"))
+        q.close()
+
     def test_get_into_copies_payload_into_reusable_bytearray(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         q.put(b"abc")
