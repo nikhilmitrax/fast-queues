@@ -195,6 +195,29 @@ impl FixedSpscQueue {
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (data, count, block = true, timeout = None))]
+    pub fn put_many_repeated(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        count: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if count == 0 {
+            return Err(value_error("count must be greater than 0"));
+        }
+        self.validate_record_size(data.len())?;
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+
+        let source_addr = data.as_ptr() as usize;
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_many_repeated_loop(source_addr, count, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
     pub fn put_many_from(
         &self,

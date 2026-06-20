@@ -87,6 +87,22 @@ def _batch_from_bytes_producer(
         remaining -= n
 
 
+def _batch_repeated_producer(
+    q,
+    payload: bytes,
+    count: int,
+    batch_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    remaining = count
+    while remaining:
+        n = min(batch_size, remaining)
+        q.put_many_repeated(payload, n)
+        remaining -= n
+
+
 def _batch_consumer(
     q,
     count: int,
@@ -256,6 +272,15 @@ def _bench_mode(
             target=_batch_fixed_into_count_unchecked_consumer,
             args=(q, messages, batch_size, payload_size, start_event, ready_q),
         )
+    elif mode == "batch_repeated_fixed_into_count_unchecked":
+        producer = ctx.Process(
+            target=_batch_repeated_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_fixed_into_count_unchecked_consumer,
+            args=(q, messages, batch_size, payload_size, start_event, ready_q),
+        )
     else:
         raise ValueError(f"unknown mode {mode}")
 
@@ -318,6 +343,7 @@ def main() -> None:
             "batch_from_packed_into_count",
             "batch_from_fixed_into_count_unchecked",
             "batch_from_bytes_fixed_into_count_unchecked",
+            "batch_repeated_fixed_into_count_unchecked",
         ],
         default="all",
     )
@@ -410,12 +436,16 @@ def main() -> None:
         "batch_from_packed_into_count",
         "batch_from_fixed_into_count_unchecked",
         "batch_from_bytes_fixed_into_count_unchecked",
+        "batch_repeated_fixed_into_count_unchecked",
     ]
     if args.mode != "all":
         modes = [args.mode]
 
     def supports_mode(queue_name: str, mode: str) -> bool:
-        if mode == "batch_from_bytes_fixed_into_count_unchecked":
+        if mode in {
+            "batch_from_bytes_fixed_into_count_unchecked",
+            "batch_repeated_fixed_into_count_unchecked",
+        }:
             return queue_name in {
                 "fast_multiprocessing.FixedQueue",
                 "fast_multiprocessing.FixedSpscQueue",
