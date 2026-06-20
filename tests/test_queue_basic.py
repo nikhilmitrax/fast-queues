@@ -11,6 +11,32 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"abc")
         q.close()
 
+    def test_get_into_copies_payload_into_reusable_bytearray(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        buffer = bytearray(8)
+        length = q.get_into(buffer)
+        self.assertEqual(length, 3)
+        self.assertEqual(buffer[:length], b"abc")
+        q.close()
+
+    def test_get_into_works_with_capacity_one_queue(self) -> None:
+        q = Queue(capacity=1, slot_size=8)
+        q.put(b"abc")
+        buffer = bytearray(8)
+        length = q.get_into(buffer)
+        self.assertEqual(length, 3)
+        self.assertEqual(buffer[:length], b"abc")
+        q.close()
+
+    def test_get_into_rejects_small_buffer_without_consuming_message(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "buffer length 2 is smaller than slot_size 8"):
+            q.get_into(bytearray(2))
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
     def test_rejects_payload_larger_than_slot_size(self) -> None:
         q = Queue(capacity=2, slot_size=3)
         with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):

@@ -127,6 +127,35 @@ class BenchmarkHarnessTests(unittest.TestCase):
             else:
                 self.assertIsNone(record["torch_version"])
 
+    def test_get_into_benchmark_outputs_json_records(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_get_into.py",
+                "--messages",
+                "8",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "4",
+                "--slot-size",
+                "8",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(
+            {record["receive_mode"] for record in records},
+            {"bytes", "get_into"},
+        )
+        for record in records:
+            self.assertEqual(record["queue"], "fast_multiprocessing.Queue")
+            self.assertGreater(record["messages_per_second"], 0.0)
+            self.assertIn(record["fast_multiprocessing_build_profile"], {"debug", "release"})
+
 
 if __name__ == "__main__":
     unittest.main()

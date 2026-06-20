@@ -1,7 +1,7 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
 use crate::ring::{deadline, wait_once, ClaimedMessage, SharedRing, TryGet, TryGetClaim, TryPut};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyType};
+use pyo3::types::{PyByteArray, PyBytes, PyType};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -94,6 +94,47 @@ impl Queue {
         let data = PyBytes::new(py, claim.as_slice()).unbind();
         drop(claim);
         Ok(data)
+    }
+
+    #[pyo3(signature = (buffer, block = true, timeout = None))]
+    pub fn get_into(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyByteArray>,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if buffer.len() < self.ring.slot_size() {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than slot_size {}",
+                buffer.len(),
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            unsafe {
+                buffer.as_bytes_mut()[..data.len()].copy_from_slice(&data);
+            }
+            return Ok(data.len());
+        }
+
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        let data = claim.as_slice();
+        let len = data.len();
+        unsafe {
+            buffer.as_bytes_mut()[..len].copy_from_slice(data);
+        }
+        drop(claim);
+        Ok(len)
     }
 
     pub fn qsize(&self) -> usize {
