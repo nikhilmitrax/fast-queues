@@ -1,0 +1,179 @@
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import platform
+import sys
+import time
+from dataclasses import asdict, dataclass
+
+from fast_multiprocessing import Queue
+from fast_multiprocessing import build_profile as fast_build_profile
+
+try:
+    from bench_queues import _consumer, _producer, _wait_for_ready, _wait_for_start
+except ModuleNotFoundError:
+    from benchmarks.bench_queues import _consumer, _producer, _wait_for_ready, _wait_for_start
+
+
+@dataclass
+class BatchBenchResult:
+    queue: str
+    mode: str
+    payload_size: int
+    messages: int
+    batch_size: int
+    capacity: int
+    slot_size: int
+    seconds: float
+    messages_per_second: float
+    mib_per_second: float
+    python_version: str
+    platform: str
+    machine: str
+    start_method: str
+    fast_multiprocessing_build_profile: str
+
+
+def _batch_producer(
+    q,
+    payload: bytes,
+    count: int,
+    batch_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    batch = [payload] * batch_size
+    remaining = count
+    while remaining:
+        n = min(batch_size, remaining)
+        q.put_many(batch[:n])
+        remaining -= n
+
+
+def _batch_consumer(
+    q,
+    count: int,
+    batch_size: int,
+    start_event=None,
+    ready_q=None,
+) -> None:
+    _wait_for_start(start_event, ready_q)
+    remaining = count
+    while remaining:
+        messages = q.get_many(min(batch_size, remaining))
+        remaining -= len(messages)
+
+
+def _bench_mode(
+    mode: str,
+    messages: int,
+    payload_size: int,
+    batch_size: int,
+    capacity: int,
+    slot_size: int,
+) -> BatchBenchResult:
+    ctx = mp.get_context("spawn")
+    q = Queue(capacity=capacity, slot_size=slot_size)
+    payload = b"x" * payload_size
+    start_event = ctx.Event()
+    ready_q = ctx.Queue()
+
+    if mode == "single":
+        producer = ctx.Process(target=_producer, args=(q, payload, messages, start_event, ready_q))
+        consumer = ctx.Process(target=_consumer, args=(q, messages, start_event, ready_q))
+    elif mode == "batch":
+        producer = ctx.Process(
+            target=_batch_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_consumer,
+            args=(q, messages, batch_size, start_event, ready_q),
+        )
+    else:
+        raise ValueError(f"unknown mode {mode}")
+
+    consumer.start()
+    producer.start()
+    _wait_for_ready(ready_q, 2)
+    started = time.perf_counter()
+    start_event.set()
+    producer.join()
+    if producer.exitcode != 0:
+        raise RuntimeError(f"producer exited with {producer.exitcode}")
+    consumer.join()
+    if consumer.exitcode != 0:
+        raise RuntimeError(f"consumer exited with {consumer.exitcode}")
+    seconds = time.perf_counter() - started
+
+    q.close()
+    ready_q.close()
+    mib = (messages * payload_size) / (1024 * 1024)
+    return BatchBenchResult(
+        queue="fast_multiprocessing.Queue",
+        mode=mode,
+        payload_size=payload_size,
+        messages=messages,
+        batch_size=batch_size,
+        capacity=capacity,
+        slot_size=slot_size,
+        seconds=seconds,
+        messages_per_second=messages / seconds,
+        mib_per_second=mib / seconds,
+        python_version=sys.version.split()[0],
+        platform=platform.platform(),
+        machine=platform.machine(),
+        start_method="spawn",
+        fast_multiprocessing_build_profile=fast_build_profile(),
+    )
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--messages", type=int, default=100_000)
+    parser.add_argument("--payload-size", type=int, default=64)
+    parser.add_argument("--capacity", type=int, default=4096)
+    parser.add_argument("--slot-size", type=int, default=1024)
+    parser.add_argument("--batch-size", type=int, default=64)
+    parser.add_argument("--json-only", action="store_true")
+    args = parser.parse_args()
+
+    if args.batch_size <= 0:
+        raise ValueError("batch_size must be greater than 0")
+
+    records = [
+        asdict(
+            _bench_mode(
+                mode,
+                args.messages,
+                args.payload_size,
+                args.batch_size,
+                args.capacity,
+                args.slot_size,
+            )
+        )
+        for mode in ("single", "batch")
+    ]
+
+    if args.json_only:
+        print(json.dumps(records, indent=2, sort_keys=True))
+        return
+
+    print(json.dumps(records, indent=2, sort_keys=True))
+    print()
+    print(f"{'mode':10} {'batch':>8} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
+    for record in records:
+        print(
+            f"{record['mode']:10} "
+            f"{record['batch_size']:8} "
+            f"{record['messages_per_second']:14.0f} "
+            f"{record['mib_per_second']:12.2f} "
+            f"{record['seconds']:10.4f}"
+        )
+
+
+if __name__ == "__main__":
+    main()

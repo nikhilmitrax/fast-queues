@@ -156,6 +156,38 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertGreater(record["messages_per_second"], 0.0)
             self.assertIn(record["fast_multiprocessing_build_profile"], {"debug", "release"})
 
+    def test_batch_benchmark_outputs_json_records(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--slot-size",
+                "8",
+                "--batch-size",
+                "4",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(
+            {record["mode"] for record in records},
+            {"single", "batch"},
+        )
+        for record in records:
+            self.assertEqual(record["queue"], "fast_multiprocessing.Queue")
+            self.assertEqual(record["batch_size"], 4)
+            self.assertGreater(record["messages_per_second"], 0.0)
+            self.assertIn(record["fast_multiprocessing_build_profile"], {"debug", "release"})
+
 
 if __name__ == "__main__":
     unittest.main()

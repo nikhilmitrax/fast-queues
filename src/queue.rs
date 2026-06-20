@@ -14,6 +14,18 @@ pub struct Queue {
     ring: Arc<SharedRing>,
 }
 
+#[derive(Clone, Copy)]
+struct BatchPayload {
+    ptr: usize,
+    len: usize,
+}
+
+impl BatchPayload {
+    unsafe fn as_slice(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr as *const u8, self.len) }
+    }
+}
+
 #[pymethods]
 impl Queue {
     #[new]
@@ -79,6 +91,48 @@ impl Queue {
             .map_err(|state| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (messages, block = true, timeout = None))]
+    pub fn put_many(
+        &self,
+        py: Python<'_>,
+        messages: &Bound<'_, PyAny>,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let mut owners: Vec<Py<PyBytes>> = Vec::new();
+        let mut payloads: Vec<BatchPayload> = Vec::new();
+        for item in messages.try_iter()? {
+            let item = item?;
+            let bytes = item.cast::<PyBytes>()?;
+            let data = bytes.as_bytes();
+            if data.len() > self.ring.slot_size() {
+                return Err(value_error(format!(
+                    "payload length {} exceeds slot_size {}",
+                    data.len(),
+                    self.ring.slot_size()
+                )));
+            }
+            payloads.push(BatchPayload {
+                ptr: data.as_ptr() as usize,
+                len: data.len(),
+            });
+            owners.push(bytes.clone().unbind());
+        }
+        let count = payloads.len();
+        let deadline = deadline(timeout);
+        let result = py.detach(|| {
+            for payload in &payloads {
+                self.put_loop(unsafe { payload.as_slice() }, block, deadline)?;
+            }
+            Ok(count)
+        });
+        drop(owners);
+        result.map_err(|state: QueueState| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (data, block = true, timeout = None))]
     pub fn put_from(
         &self,
@@ -142,6 +196,48 @@ impl Queue {
         let data = PyBytes::new(py, claim.as_slice()).unbind();
         drop(claim);
         Ok(data)
+    }
+
+    #[pyo3(signature = (max_messages, block = true, timeout = None))]
+    pub fn get_many(
+        &self,
+        py: Python<'_>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<Vec<Py<PyBytes>>> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let deadline = deadline(timeout);
+        let mut out = Vec::with_capacity(max_messages);
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            out.push(PyBytes::new(py, &data).unbind());
+            return Ok(out);
+        }
+
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
+            .map_err(|state| state.into_pyerr(py))?;
+        out.push(PyBytes::new(py, claim.as_slice()).unbind());
+        drop(claim);
+
+        while out.len() < max_messages {
+            match self.ring.try_get_claim() {
+                TryGetClaim::Loaded(claim) => {
+                    out.push(PyBytes::new(py, claim.as_slice()).unbind());
+                    drop(claim);
+                }
+                TryGetClaim::Empty | TryGetClaim::Closed => break,
+            }
+        }
+        Ok(out)
     }
 
     #[pyo3(signature = (buffer, block = true, timeout = None))]

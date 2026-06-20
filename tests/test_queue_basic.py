@@ -11,6 +11,27 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get(), b"abc")
         q.close()
 
+    def test_put_many_get_many_round_trips_in_fifo_order(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many([b"a", b"bb", b"ccc"]), 3)
+        self.assertEqual(q.get_many(2), [b"a", b"bb"])
+        self.assertEqual(q.get_many(2), [b"ccc"])
+        q.close()
+
+    def test_get_many_rejects_zero_max_messages(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.get_many(0)
+        q.close()
+
+    def test_put_many_rejects_oversized_payload_without_writing(self) -> None:
+        q = Queue(capacity=4, slot_size=3)
+        with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
+            q.put_many([b"ok", b"tool"])
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
+        q.close()
+
     def test_put_from_accepts_reusable_bytearray(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         payload = bytearray(b"abc")

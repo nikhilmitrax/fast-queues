@@ -42,6 +42,12 @@ Run the reusable producer-buffer benchmark:
 python3 benchmarks/bench_put_from.py --messages 4000 --payload-size 65536 --capacity 256 --slot-size 65536
 ```
 
+Run the batch API benchmark:
+
+```bash
+python3 benchmarks/bench_batch.py --messages 1000000 --payload-size 64 --capacity 4096 --slot-size 1024 --batch-size 64
+```
+
 Run all correctness tests:
 
 ```bash
@@ -80,3 +86,5 @@ The recorded SPSC payload sweep in `benchmarks/results/local-spsc-payload-sweep.
 For consumers that can reuse a receive buffer, `Queue.get_into(bytearray_or_memoryview)` avoids allocating a new Python `bytes` object for each message and returns the payload length. In `benchmarks/results/local-get-into-64k.json`, the 64 KiB SPSC run records about 19.4 GiB/s with `get_into(bytearray)`, about 18.5 GiB/s with `get_into(memoryview(bytearray))`, and about 17.8 GiB/s with normal `get()`.
 
 For producers that fill a reusable mutable buffer, `Queue.put_from(bytearray_or_memoryview)` accepts Python buffer-protocol inputs and snapshots the payload into the queue. Contiguous buffers reserve a queue slot first and copy directly into shared memory, avoiding the `bytes(buffer)` allocation and extra copy. In `benchmarks/results/local-put-from-64k.json`, the 64 KiB SPSC run records about 18.3 GiB/s with `put_from(bytearray)` versus about 15.1 GiB/s for `put(bytes(buffer))`; a prebuilt immutable `bytes` payload also records about 18.3 GiB/s.
+
+For workloads that can batch small messages, `Queue.put_many([...])` and `Queue.get_many(max_messages)` reduce Python/Rust call overhead while preserving per-message FIFO order. In `benchmarks/results/local-batch-64b.json`, the 64-byte SPSC run records about 14.3 million messages/s with batches of 64 versus about 12.0 million messages/s with single-message `put()` and `get()`.

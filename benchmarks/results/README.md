@@ -2,7 +2,7 @@
 
 This directory stores local benchmark outputs used to guide optimization.
 
-Queue-comparison JSON files record queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, the installed `fast_multiprocessing` native build profile, whether Torch was available, and the Torch version when present. Mode-specific JSON files also record `receive_mode` or `send_mode` for focused API comparisons.
+Queue-comparison JSON files record queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, the installed `fast_multiprocessing` native build profile, whether Torch was available, and the Torch version when present. Mode-specific JSON files also record `receive_mode`, `send_mode`, or `mode` for focused API comparisons.
 
 Throughput timing uses a ready/start gate. Worker processes are spawned first, each worker reports that it has reached the benchmark entry point, and then the parent starts the timer and releases the workers together. This keeps process startup out of the timed queue-throughput window.
 
@@ -19,3 +19,4 @@ Recorded local runs:
 - `local-spsc-payload-sweep.json`: SPSC sweep covering 8 B, 64 B, 1 KiB, 4 KiB, and 64 KiB payloads.
 - `local-get-into-64k.json`: SPSC comparison of normal `get()` versus reusable-buffer `get_into(bytearray)` and `get_into(memoryview(bytearray))` for 64 KiB payloads.
 - `local-put-from-64k.json`: SPSC comparison of prebuilt `bytes`, `put(bytes(bytearray))`, and reusable-buffer `put_from(bytearray)` producer paths for 64 KiB payloads.
+- `local-batch-64b.json`: SPSC comparison of single-message `put()`/`get()` versus batched `put_many()`/`get_many()` for 64-byte payloads.
