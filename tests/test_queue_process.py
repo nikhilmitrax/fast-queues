@@ -12,6 +12,10 @@ def _child_get(q: Queue, out: mp.Queue) -> None:
     out.put(q.get())
 
 
+def _child_get_claim_limit(q: Queue, out: mp.Queue) -> None:
+    out.put(q.producer_claim_limit)
+
+
 def _spsc_child_put(q: SpscQueue, payload: bytes) -> None:
     q.put(payload)
 
@@ -61,6 +65,17 @@ class QueueProcessTests(unittest.TestCase):
         child.join(5)
         self.assertEqual(child.exitcode, 0)
         self.assertEqual(result.get(timeout=1), b"from-parent")
+        q.close()
+
+    def test_spawned_child_preserves_producer_claim_limit(self) -> None:
+        ctx = mp.get_context("spawn")
+        q = Queue(capacity=4, slot_size=32, producer_claim_limit=3)
+        result = ctx.Queue()
+        child = ctx.Process(target=_child_get_claim_limit, args=(q, result))
+        child.start()
+        child.join(5)
+        self.assertEqual(child.exitcode, 0)
+        self.assertEqual(result.get(timeout=1), 3)
         q.close()
 
     def test_spsc_spawned_child_can_put_into_parent_queue(self) -> None:

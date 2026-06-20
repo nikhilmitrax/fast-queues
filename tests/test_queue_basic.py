@@ -5,6 +5,18 @@ from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue
 
 
 class QueueBasicTests(unittest.TestCase):
+    def test_producer_claim_limit_is_optional_and_validated(self) -> None:
+        q = Queue(capacity=2, slot_size=16)
+        self.assertIsNone(q.producer_claim_limit)
+        q.close()
+
+        q = Queue(capacity=2, slot_size=16, producer_claim_limit=3)
+        self.assertEqual(q.producer_claim_limit, 3)
+        q.close()
+
+        with self.assertRaisesRegex(ValueError, "producer_claim_limit must be greater than 0"):
+            Queue(capacity=2, slot_size=16, producer_claim_limit=0)
+
     def test_put_get_bytes_round_trips(self) -> None:
         q = Queue(capacity=4, slot_size=32)
         q.put(b"abc")
