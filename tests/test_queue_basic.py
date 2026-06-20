@@ -1,0 +1,60 @@
+import queue as std_queue
+import unittest
+
+from fast_multiprocessing import Queue
+
+
+class QueueBasicTests(unittest.TestCase):
+    def test_put_get_bytes_round_trips(self) -> None:
+        q = Queue(capacity=4, slot_size=32)
+        q.put(b"abc")
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_rejects_payload_larger_than_slot_size(self) -> None:
+        q = Queue(capacity=2, slot_size=3)
+        with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
+            q.put(b"abcd")
+        q.close()
+
+    def test_nonblocking_get_from_empty_queue_raises_empty(self) -> None:
+        q = Queue(capacity=2, slot_size=16)
+        with self.assertRaises(std_queue.Empty):
+            q.get(block=False)
+        q.close()
+
+    def test_nonblocking_put_to_full_queue_raises_full(self) -> None:
+        q = Queue(capacity=1, slot_size=16)
+        q.put(b"one")
+        with self.assertRaises(std_queue.Full):
+            q.put(b"two", block=False)
+        q.close()
+
+    def test_close_prevents_operations(self) -> None:
+        q = Queue(capacity=1, slot_size=16)
+        q.close()
+        with self.assertRaisesRegex(RuntimeError, "queue is closed"):
+            q.put(b"x")
+        with self.assertRaisesRegex(RuntimeError, "queue is closed"):
+            q.get(block=False)
+
+    def test_size_state_helpers_reflect_ring_state(self) -> None:
+        q = Queue(capacity=2, slot_size=16)
+        self.assertTrue(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 0)
+        q.put(b"a")
+        self.assertFalse(q.empty())
+        self.assertFalse(q.full())
+        self.assertEqual(q.qsize(), 1)
+        q.put(b"b")
+        self.assertTrue(q.full())
+        self.assertEqual(q.qsize(), 2)
+        self.assertEqual(q.get(), b"a")
+        self.assertEqual(q.get(), b"b")
+        self.assertTrue(q.empty())
+        q.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
