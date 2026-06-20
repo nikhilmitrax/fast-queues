@@ -99,6 +99,10 @@ class BenchmarkHarnessTests(unittest.TestCase):
             "fast_multiprocessing.SpscQueue",
             {record["queue"] for record in records},
         )
+        self.assertIn(
+            "fast_multiprocessing.FixedSpscQueue",
+            {record["queue"] for record in records},
+        )
         required = {
             "queue",
             "topology",
@@ -130,6 +134,31 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 self.assertTrue(record["torch_version"])
             else:
                 self.assertIsNone(record["torch_version"])
+
+    def test_tiny_mpsc_benchmark_excludes_fixed_spsc_queue(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_queues.py",
+                "--messages",
+                "8",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "4",
+                "--topology",
+                "mpsc",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertNotIn(
+            "fast_multiprocessing.FixedSpscQueue",
+            {record["queue"] for record in records},
+        )
 
     def test_get_into_benchmark_outputs_json_records(self) -> None:
         completed = subprocess.run(

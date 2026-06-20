@@ -11,6 +11,7 @@ import warnings
 from dataclasses import asdict, dataclass
 from typing import Callable
 
+from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue
 from fast_multiprocessing import Queue as FastQueue
 from fast_multiprocessing import SpscQueue as FastSpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
@@ -125,6 +126,7 @@ def _bench_queue(
         raise ValueError(f"unknown topology {topology}")
 
     q = queue_factory()
+    actual_slot_size = int(getattr(q, "slot_size", slot_size))
     per_producer = messages // producers
     produced_total = per_producer * producers
     per_consumer = produced_total // consumers
@@ -187,7 +189,7 @@ def _bench_queue(
         producers=producers,
         consumers=consumers,
         capacity=capacity,
-        slot_size=slot_size,
+        slot_size=actual_slot_size,
         seconds=seconds,
         messages_per_second=consumed_total / seconds,
         mib_per_second=mib / seconds,
@@ -322,7 +324,7 @@ def _bench_roundtrip_latency(
     return p50, latencies_us[p99_index]
 
 
-def _queue_factories(capacity: int, slot_size: int, topology: str):
+def _queue_factories(capacity: int, slot_size: int, payload_size: int, topology: str):
     ctx = mp.get_context("spawn")
     factories: list[tuple[str, Callable[[], object]]] = [
         (
@@ -335,6 +337,12 @@ def _queue_factories(capacity: int, slot_size: int, topology: str):
             (
                 "fast_multiprocessing.SpscQueue",
                 lambda: FastSpscQueue(capacity=capacity, slot_size=slot_size),
+            )
+        )
+        factories.append(
+            (
+                "fast_multiprocessing.FixedSpscQueue",
+                lambda: FastFixedSpscQueue(capacity=capacity, record_size=payload_size),
             )
         )
     factories.extend(
@@ -371,7 +379,12 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for name, factory in _queue_factories(args.capacity, args.slot_size, args.topology)
+        for name, factory in _queue_factories(
+            args.capacity,
+            args.slot_size,
+            args.payload_size,
+            args.topology,
+        )
     ]
 
     if args.json_only:
