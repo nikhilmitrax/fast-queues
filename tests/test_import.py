@@ -10,6 +10,11 @@ class PackageImportTests(unittest.TestCase):
         self.assertEqual(queue.slot_size, 16)
         queue.close()
 
+    def test_build_profile_is_exported_from_package_root(self) -> None:
+        from fast_multiprocessing import build_profile
+
+        self.assertIn(build_profile(), {"debug", "release"})
+
 
 if __name__ == "__main__":
     unittest.main()

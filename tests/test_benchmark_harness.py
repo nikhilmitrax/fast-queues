@@ -111,6 +111,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             "python_version",
             "platform",
             "start_method",
+            "fast_multiprocessing_build_profile",
             "torch_version",
         }
         for record in records:
@@ -119,6 +120,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             self.assertGreaterEqual(record["latency_p99_us"], record["latency_p50_us"])
             self.assertGreaterEqual(record["roundtrip_p50_us"], 0.0)
             self.assertGreaterEqual(record["roundtrip_p99_us"], record["roundtrip_p50_us"])
+            self.assertIn(record["fast_multiprocessing_build_profile"], {"debug", "release"})
             if record["torch_available"]:
                 self.assertIsInstance(record["torch_version"], str)
                 self.assertTrue(record["torch_version"])

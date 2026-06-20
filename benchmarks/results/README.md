@@ -2,7 +2,7 @@
 
 This directory stores local benchmark outputs used to guide optimization.
 
-Each JSON file records queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, whether Torch was available, and the Torch version when present.
+Each JSON file records queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, the installed `fast_multiprocessing` native build profile, whether Torch was available, and the Torch version when present.
 
 Throughput timing uses a ready/start gate. Worker processes are spawned first, each worker reports that it has reached the benchmark entry point, and then the parent starts the timer and releases the workers together. This keeps process startup out of the timed queue-throughput window.
 

@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass
 from typing import Callable
 
 from fast_multiprocessing import Queue as FastQueue
+from fast_multiprocessing import build_profile as fast_build_profile
 
 
 def _load_torch_info():
@@ -46,6 +47,7 @@ class BenchResult:
     platform: str
     machine: str
     start_method: str
+    fast_multiprocessing_build_profile: str
     torch_available: bool
     torch_version: str | None
 
@@ -196,6 +198,7 @@ def _bench_queue(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method="spawn",
+        fast_multiprocessing_build_profile=fast_build_profile(),
         torch_available=torch_queue is not None,
         torch_version=torch_version,
     )
