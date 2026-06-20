@@ -14,6 +14,7 @@ Recorded local runs:
 
 - `local-baseline.json`: 10,000-message SPSC baseline with 64-byte payloads, including `Queue`, `SpscQueue`, and `FixedSpscQueue`.
 - `local-spsc-64b.json`: 100,000-message SPSC topology run with 64-byte payloads, including `Queue`, `SpscQueue`, and `FixedSpscQueue`.
+- `local-spsc-packed-threshold-64b-50m.json`: focused 50 million-message current-vs-`9b4e921` comparison for `SpscQueue` packed fixed-size reusable-buffer mode, covering the guarded 256-record path and 4096-record packed-copy path.
 - `local-mpsc-64b.json`: 20,000-message MPSC topology run with 64-byte payloads.
 - `local-mpmc-64b.json`: 20,000-message MPMC topology run with 64-byte payloads.
 - `local-spsc-payload-sweep.json`: SPSC sweep covering 8 B, 64 B, 1 KiB, 4 KiB, and 64 KiB payloads.

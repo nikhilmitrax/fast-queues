@@ -11,6 +11,8 @@ use std::mem::size_of;
 use std::sync::Arc;
 use std::time::Instant;
 
+const PACKED_COPY_MIN_RECORDS: usize = 512;
+
 #[pyclass(module = "fast_multiprocessing._rust", frozen)]
 pub struct SpscQueue {
     ring: Arc<SpscRing>,
@@ -479,10 +481,17 @@ impl SpscQueue {
         let mut iteration: u32 = 0;
         while written < max_messages {
             let source = (source_addr + written * payload_size) as *const u8;
-            match unsafe {
-                self.ring
-                    .try_put_many_from_ptr(source, payload_size, max_messages - written)
-            } {
+            let remaining = max_messages - written;
+            let result = unsafe {
+                if payload_size == self.ring.slot_size() && remaining >= PACKED_COPY_MIN_RECORDS {
+                    self.ring
+                        .try_put_many_full_slots_from_ptr(source, remaining)
+                } else {
+                    self.ring
+                        .try_put_many_from_ptr(source, payload_size, remaining)
+                }
+            };
+            match result {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
                     written += count;
@@ -683,13 +692,17 @@ impl SpscQueue {
         let mut iteration: u32 = 0;
         while count < max_messages {
             let target = (target_addr + count * payload_size) as *mut u8;
-            match unsafe {
-                self.ring.try_get_many_fixed_into_ptr_unchecked(
-                    target,
-                    payload_size,
-                    max_messages - count,
-                )
-            } {
+            let remaining = max_messages - count;
+            let result = unsafe {
+                if payload_size == self.ring.slot_size() && remaining >= PACKED_COPY_MIN_RECORDS {
+                    self.ring
+                        .try_get_many_full_slots_into_ptr(target, remaining)
+                } else {
+                    self.ring
+                        .try_get_many_fixed_into_ptr_unchecked(target, payload_size, remaining)
+                }
+            };
+            match result {
                 TryGetMany::Loaded(0) => return Ok(count),
                 TryGetMany::Loaded(loaded) => {
                     count += loaded;

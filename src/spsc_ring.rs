@@ -218,6 +218,75 @@ impl SpscRing {
         }
     }
 
+    pub unsafe fn try_put_many_full_slots_from_ptr(
+        &self,
+        source: *const u8,
+        max_messages: usize,
+    ) -> TryPutMany {
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        unsafe {
+            let enqueue_pos = self.enqueue_pos.load(Ordering::Relaxed);
+            if self.layout.capacity == 1 {
+                let dequeue_pos = (*self.header()).dequeue_pos.value.load(Ordering::Acquire);
+                if enqueue_pos.saturating_sub(dequeue_pos) >= 1 {
+                    return TryPutMany::Full;
+                }
+            }
+
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = enqueue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - current as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryPutMany::Full;
+            }
+            copy_packed_records_into_slots(
+                self.base(),
+                &self.layout,
+                enqueue_pos,
+                source,
+                self.layout.slot_size,
+                claim_count,
+            );
+            for offset in 0..claim_count {
+                let current = enqueue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                slot.len
+                    .store(self.layout.slot_size as u32, Ordering::Relaxed);
+                slot.sequence.store(current + 1, Ordering::Release);
+            }
+
+            let next_pos = enqueue_pos + claim_count as u64;
+            self.enqueue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .enqueue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryPutMany::Stored(claim_count)
+        }
+    }
+
     pub unsafe fn try_put_many_from_payloads(
         &self,
         payloads: *const SpscBatchPayload,
@@ -545,6 +614,66 @@ impl SpscRing {
         }
     }
 
+    pub unsafe fn try_get_many_full_slots_into_ptr(
+        &self,
+        target: *mut u8,
+        max_messages: usize,
+    ) -> TryGetMany {
+        if max_messages == 0 {
+            return TryGetMany::Loaded(0);
+        }
+        if self.is_closed() {
+            return TryGetMany::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let capacity = self.layout.capacity as u64;
+            let max_claim = max_messages.min(self.layout.capacity);
+            let mut claim_count = 0;
+            while claim_count < max_claim {
+                let current = dequeue_pos + claim_count as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - (current + 1) as i64;
+                if diff == 0 {
+                    claim_count += 1;
+                } else if diff < 0 {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                    break;
+                }
+            }
+
+            if claim_count == 0 {
+                return TryGetMany::Empty;
+            }
+            copy_packed_records_from_slots_unchecked(
+                self.base(),
+                &self.layout,
+                dequeue_pos,
+                target,
+                self.layout.slot_size,
+                claim_count,
+            );
+            for offset in 0..claim_count {
+                let current = dequeue_pos + offset as u64;
+                let index = (current % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                slot.sequence.store(current + capacity, Ordering::Release);
+            }
+
+            let next_pos = dequeue_pos + claim_count as u64;
+            self.dequeue_pos.store(next_pos, Ordering::Relaxed);
+            (*self.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+            TryGetMany::Loaded(claim_count)
+        }
+    }
+
     fn header(&self) -> *mut Header {
         unsafe { header_ptr(self.base(), &self.layout) }
     }
@@ -680,6 +809,90 @@ impl Drop for SpscClaimedMessage<'_> {
     }
 }
 
+unsafe fn copy_packed_records_into_slots(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    source: *const u8,
+    payload_size: usize,
+    count: usize,
+) {
+    if payload_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        if payload_size == layout.slot_size {
+            let start_index = (start_pos % layout.capacity as u64) as usize;
+            let first_count = count.min(layout.capacity - start_index);
+            let first_bytes = first_count * payload_size;
+            std::ptr::copy_nonoverlapping(
+                source,
+                payload_ptr(base, layout, start_index),
+                first_bytes,
+            );
+            let second_count = count - first_count;
+            if second_count > 0 {
+                std::ptr::copy_nonoverlapping(
+                    source.add(first_bytes),
+                    payload_ptr(base, layout, 0),
+                    second_count * payload_size,
+                );
+            }
+            return;
+        }
+        for offset in 0..count {
+            let index = ((start_pos + offset as u64) % layout.capacity as u64) as usize;
+            std::ptr::copy_nonoverlapping(
+                source.add(offset * payload_size),
+                payload_ptr(base, layout, index),
+                payload_size,
+            );
+        }
+    }
+}
+
+unsafe fn copy_packed_records_from_slots_unchecked(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    target: *mut u8,
+    payload_size: usize,
+    count: usize,
+) {
+    if payload_size == 0 || count == 0 {
+        return;
+    }
+    unsafe {
+        if payload_size == layout.slot_size {
+            let start_index = (start_pos % layout.capacity as u64) as usize;
+            let first_count = count.min(layout.capacity - start_index);
+            let first_bytes = first_count * payload_size;
+            std::ptr::copy_nonoverlapping(
+                payload_ptr(base, layout, start_index),
+                target,
+                first_bytes,
+            );
+            let second_count = count - first_count;
+            if second_count > 0 {
+                std::ptr::copy_nonoverlapping(
+                    payload_ptr(base, layout, 0),
+                    target.add(first_bytes),
+                    second_count * payload_size,
+                );
+            }
+            return;
+        }
+        for offset in 0..count {
+            let index = ((start_pos + offset as u64) % layout.capacity as u64) as usize;
+            std::ptr::copy_nonoverlapping(
+                payload_ptr(base, layout, index),
+                target.add(offset * payload_size),
+                payload_size,
+            );
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,6 +990,27 @@ mod tests {
             TryGet::Empty => panic!("expected remaining message"),
             TryGet::Closed => panic!("queue should be open"),
         }
+    }
+
+    #[test]
+    fn spsc_packed_copy_helpers_handle_wraparound() {
+        let ring = SpscRing::create(3, 2).expect("ring");
+        let packed = *b"aabbcc";
+        let mut out = [0_u8; 6];
+
+        unsafe {
+            copy_packed_records_into_slots(ring.base(), &ring.layout, 2, packed.as_ptr(), 2, 3);
+            copy_packed_records_from_slots_unchecked(
+                ring.base(),
+                &ring.layout,
+                2,
+                out.as_mut_ptr(),
+                2,
+                3,
+            );
+        }
+
+        assert_eq!(&out, b"aabbcc");
     }
 
     #[test]
