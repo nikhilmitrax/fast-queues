@@ -236,6 +236,15 @@ def _bench_mode(
             target=_batch_into_count_consumer,
             args=(q, messages, batch_size, actual_slot_size, start_event, ready_q),
         )
+    elif mode == "batch_repeated_into_count":
+        producer = ctx.Process(
+            target=_batch_repeated_producer,
+            args=(q, payload, messages, batch_size, start_event, ready_q),
+        )
+        consumer = ctx.Process(
+            target=_batch_into_count_consumer,
+            args=(q, messages, batch_size, actual_slot_size, start_event, ready_q),
+        )
     elif mode == "batch_from_into_count":
         producer = ctx.Process(
             target=_batch_from_producer,
@@ -339,6 +348,7 @@ def main() -> None:
             "batch",
             "batch_into",
             "batch_into_count",
+            "batch_repeated_into_count",
             "batch_from_into_count",
             "batch_from_packed_into_count",
             "batch_from_fixed_into_count_unchecked",
@@ -432,6 +442,7 @@ def main() -> None:
         "batch",
         "batch_into",
         "batch_into_count",
+        "batch_repeated_into_count",
         "batch_from_into_count",
         "batch_from_packed_into_count",
         "batch_from_fixed_into_count_unchecked",

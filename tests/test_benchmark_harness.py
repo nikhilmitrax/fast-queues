@@ -218,6 +218,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "batch",
                 "batch_into",
                 "batch_into_count",
+                "batch_repeated_into_count",
                 "batch_from_into_count",
                 "batch_from_packed_into_count",
                 "batch_from_fixed_into_count_unchecked",
@@ -268,6 +269,36 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0]["queue"], "fast_multiprocessing.SpscQueue")
         self.assertEqual(records[0]["mode"], "batch_from_into_count")
+
+    def test_batch_benchmark_can_run_repeated_send_mode(self) -> None:
+        completed = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_batch.py",
+                "--messages",
+                "16",
+                "--payload-size",
+                "8",
+                "--capacity",
+                "8",
+                "--slot-size",
+                "8",
+                "--batch-size",
+                "4",
+                "--queue",
+                "spsc",
+                "--mode",
+                "batch_repeated_into_count",
+                "--json-only",
+            ],
+            check=True,
+            text=True,
+            capture_output=True,
+        )
+        records = json.loads(completed.stdout)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["queue"], "fast_multiprocessing.SpscQueue")
+        self.assertEqual(records[0]["mode"], "batch_repeated_into_count")
 
     def test_batch_benchmark_can_run_packed_receive_mode(self) -> None:
         completed = subprocess.run(

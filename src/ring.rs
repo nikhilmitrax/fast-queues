@@ -351,6 +351,89 @@ impl SharedRing {
         }
     }
 
+    pub unsafe fn try_put_many_repeated_from_ptr(
+        &self,
+        source: *const u8,
+        payload_size: usize,
+        max_messages: usize,
+    ) -> TryPutMany {
+        assert!(
+            payload_size <= self.layout.slot_size,
+            "payload exceeds slot_size"
+        );
+        if max_messages == 0 {
+            return TryPutMany::Stored(0);
+        }
+        if self.is_closed() {
+            return TryPutMany::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        let max_claim = max_messages.min(self.layout.capacity);
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPutMany::Full;
+                    }
+                }
+
+                let mut claim_count = 0;
+                while claim_count < max_claim {
+                    let current = pos + claim_count as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    let seq = slot.sequence.load(Ordering::Acquire);
+                    let diff = seq as i64 - current as i64;
+                    if diff == 0 {
+                        claim_count += 1;
+                    } else if diff < 0 {
+                        break;
+                    } else {
+                        std::hint::spin_loop();
+                        break;
+                    }
+                }
+
+                if claim_count == 0 {
+                    return TryPutMany::Full;
+                }
+                if header
+                    .enqueue_pos
+                    .value
+                    .compare_exchange_weak(
+                        pos,
+                        pos + claim_count as u64,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_err()
+                {
+                    continue;
+                }
+
+                copy_repeated_payload_into_slots(
+                    self.base(),
+                    &self.layout,
+                    pos,
+                    source,
+                    payload_size,
+                    claim_count,
+                );
+                for offset in 0..claim_count {
+                    let current = pos + offset as u64;
+                    let index = (current % capacity) as usize;
+                    let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                    slot.len.store(payload_size as u32, Ordering::Relaxed);
+                    slot.sequence.store(current + 1, Ordering::Release);
+                }
+                return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
     pub unsafe fn try_put_many_fixed_from_ptr(
         &self,
         source: *const u8,
@@ -1361,26 +1444,50 @@ unsafe fn copy_repeated_fixed_records_into_slots(
     source: *const u8,
     count: usize,
 ) {
+    unsafe {
+        copy_repeated_payload_into_slots(base, layout, start_pos, source, layout.slot_size, count);
+    }
+}
+
+unsafe fn copy_repeated_payload_into_slots(
+    base: *mut u8,
+    layout: &Layout,
+    start_pos: u64,
+    source: *const u8,
+    payload_size: usize,
+    count: usize,
+) {
     if count == 0 {
         return;
     }
     unsafe {
-        let start_index = (start_pos % layout.capacity as u64) as usize;
-        let first_count = count.min(layout.capacity - start_index);
-        fill_repeated_records(
-            payload_ptr(base, layout, start_index),
-            source,
-            layout.slot_size,
-            first_count,
-        );
-        let second_count = count - first_count;
-        if second_count > 0 {
+        if payload_size == layout.slot_size {
+            let start_index = (start_pos % layout.capacity as u64) as usize;
+            let first_count = count.min(layout.capacity - start_index);
             fill_repeated_records(
-                payload_ptr(base, layout, 0),
+                payload_ptr(base, layout, start_index),
                 source,
                 layout.slot_size,
-                second_count,
+                first_count,
             );
+            let second_count = count - first_count;
+            if second_count > 0 {
+                fill_repeated_records(
+                    payload_ptr(base, layout, 0),
+                    source,
+                    layout.slot_size,
+                    second_count,
+                );
+            }
+            return;
+        }
+        if payload_size == 0 {
+            return;
+        }
+        let start_index = (start_pos % layout.capacity as u64) as usize;
+        for offset in 0..count {
+            let index = (start_index + offset) % layout.capacity;
+            std::ptr::copy_nonoverlapping(source, payload_ptr(base, layout, index), payload_size);
         }
     }
 }
@@ -1571,6 +1678,32 @@ mod tests {
             unsafe { ring.try_get_many_fixed_into_ptr_unchecked(buffer.as_mut_ptr(), 2, 3) };
         assert!(matches!(loaded, TryGetMany::Loaded(3)));
         assert_eq!(&buffer, b"xyxyxy");
+    }
+
+    #[test]
+    fn bulk_repeated_put_publishes_variable_length_payloads_with_wraparound() {
+        let ring = SharedRing::create(3, 4).expect("ring");
+        assert!(matches!(ring.try_put(b"aa"), TryPut::Stored));
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"aa"),
+            TryGet::Empty => panic!("expected warmup message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+
+        let payload = *b"xy";
+        assert!(matches!(
+            unsafe { ring.try_put_many_repeated_from_ptr(payload.as_ptr(), 2, 3) },
+            TryPutMany::Stored(3)
+        ));
+
+        for _ in 0..3 {
+            match ring.try_get() {
+                TryGet::Loaded(data) => assert_eq!(data, b"xy"),
+                TryGet::Empty => panic!("expected repeated message"),
+                TryGet::Closed => panic!("queue should be open"),
+            }
+        }
+        assert!(matches!(ring.try_get(), TryGet::Empty));
     }
 
     #[test]

@@ -130,6 +130,36 @@ impl Queue {
         result.map_err(|state: QueueState| state.into_pyerr(py))
     }
 
+    #[pyo3(signature = (data, count, block = true, timeout = None))]
+    pub fn put_many_repeated(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        count: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if count == 0 {
+            return Err(value_error("count must be greater than 0"));
+        }
+        if data.len() > self.ring.slot_size() {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                data.len(),
+                self.ring.slot_size()
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+
+        let source_addr = data.as_ptr() as usize;
+        let payload_size = data.len();
+        let deadline = deadline(timeout);
+        py.detach(|| self.put_many_repeated_loop(source_addr, payload_size, count, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
+    }
+
     #[pyo3(signature = (data, block = true, timeout = None))]
     pub fn put_from(
         &self,
@@ -670,6 +700,44 @@ impl Queue {
             match unsafe {
                 self.ring
                     .try_put_many_from_payloads(payloads, max_messages - written)
+            } {
+                TryPutMany::Stored(0) => return Ok(written),
+                TryPutMany::Stored(count) => {
+                    written += count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(written)
+    }
+
+    fn put_many_repeated_loop(
+        &self,
+        source_addr: usize,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut written = 0;
+        let mut iteration: u32 = 0;
+        let source = source_addr as *const u8;
+        while written < max_messages {
+            match unsafe {
+                self.ring.try_put_many_repeated_from_ptr(
+                    source,
+                    payload_size,
+                    max_messages - written,
+                )
             } {
                 TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {

@@ -18,6 +18,12 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(2), [b"ccc"])
         q.close()
 
+    def test_put_many_repeated_round_trips_in_fifo_order(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_repeated(b"xy", 3), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
     def test_get_many_into_copies_messages_into_fixed_slots(self) -> None:
         q = Queue(capacity=4, slot_size=4)
         q.put_many([b"a", b"bb", b"ccc"])
@@ -104,6 +110,10 @@ class QueueBasicTests(unittest.TestCase):
         q = Queue(capacity=4, slot_size=3)
         with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
             q.put_many([b"ok", b"tool"])
+        with self.assertRaisesRegex(ValueError, "count must be greater than 0"):
+            q.put_many_repeated(b"ok", 0)
+        with self.assertRaisesRegex(ValueError, "payload length 4 exceeds slot_size 3"):
+            q.put_many_repeated(b"tool", 1)
         with self.assertRaises(std_queue.Empty):
             q.get(block=False)
         q.close()
@@ -295,6 +305,12 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(2), [b"ccc"])
         q.close()
 
+    def test_put_many_repeated_round_trips_in_fifo_order(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_repeated(b"xy", 3), 3)
+        self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
+        q.close()
+
     def test_put_many_from_packed_buffer_round_trips_fixed_size_messages(self) -> None:
         q = SpscQueue(capacity=4, slot_size=8)
         self.assertEqual(q.put_many_from(bytearray(b"aabbcc"), 2, 3), 3)
@@ -389,6 +405,10 @@ class SpscQueueBasicTests(unittest.TestCase):
             q.get_many(0)
         with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
             q.put_many([b"ok", b"tools"])
+        with self.assertRaisesRegex(ValueError, "count must be greater than 0"):
+            q.put_many_repeated(b"ok", 0)
+        with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
+            q.put_many_repeated(b"tools", 1)
         with self.assertRaises(std_queue.Empty):
             q.get(block=False)
         q.put(b"abc")
