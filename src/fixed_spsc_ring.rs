@@ -1,5 +1,7 @@
 use crate::layout::{Header, PaddedAtomicU64, CACHE_LINE, MAGIC, VERSION};
-use crate::ring::{TryGet, TryGetMany, TryPut, TryPutMany};
+#[cfg(test)]
+use crate::ring::TryGet;
+use crate::ring::{TryGetMany, TryPut, TryPutMany};
 use crate::shared_memory::SharedMemory;
 use std::mem::size_of;
 use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
@@ -16,6 +18,19 @@ pub struct FixedSpscRing {
     layout: FixedLayout,
     enqueue_pos: AtomicU64,
     dequeue_pos: AtomicU64,
+}
+
+pub enum FixedSpscTryGetClaim<'a> {
+    Loaded(FixedSpscClaimedRecord<'a>),
+    Empty,
+    Closed,
+}
+
+pub struct FixedSpscClaimedRecord<'a> {
+    ring: &'a FixedSpscRing,
+    index: usize,
+    pos: u64,
+    released: bool,
 }
 
 unsafe impl Send for FixedSpscRing {}
@@ -133,14 +148,36 @@ impl FixedSpscRing {
         }
     }
 
+    #[cfg(test)]
     pub fn try_get(&self) -> TryGet {
+        let claim = match self.try_claim_get() {
+            FixedSpscTryGetClaim::Loaded(claim) => claim,
+            FixedSpscTryGetClaim::Empty => return TryGet::Empty,
+            FixedSpscTryGetClaim::Closed => return TryGet::Closed,
+        };
         let mut out = vec![0_u8; self.layout.record_size];
-        match unsafe { self.try_get_many_into_ptr(out.as_mut_ptr(), 1) } {
-            TryGetMany::Loaded(1) => TryGet::Loaded(out),
-            TryGetMany::Loaded(_) => TryGet::Empty,
-            TryGetMany::Empty => TryGet::Empty,
-            TryGetMany::Closed => TryGet::Closed,
-            TryGetMany::PayloadTooLarge(_) => unreachable!("fixed record size is validated"),
+        out.copy_from_slice(claim.as_slice());
+        drop(claim);
+        TryGet::Loaded(out)
+    }
+
+    pub fn try_claim_get(&self) -> FixedSpscTryGetClaim<'_> {
+        if self.is_closed() {
+            return FixedSpscTryGetClaim::Closed;
+        }
+        unsafe {
+            let dequeue_pos = self.dequeue_pos.load(Ordering::Relaxed);
+            let enqueue_pos = (*self.header()).enqueue_pos.value.load(Ordering::Acquire);
+            if enqueue_pos.saturating_sub(dequeue_pos) == 0 {
+                return FixedSpscTryGetClaim::Empty;
+            }
+            let index = (dequeue_pos % self.layout.capacity as u64) as usize;
+            FixedSpscTryGetClaim::Loaded(FixedSpscClaimedRecord {
+                ring: self,
+                index,
+                pos: dequeue_pos,
+                released: false,
+            })
         }
     }
 
@@ -178,6 +215,36 @@ impl FixedSpscRing {
 
     fn base(&self) -> *mut u8 {
         unsafe { self.memory.as_mut_slice().as_mut_ptr() }
+    }
+}
+
+impl FixedSpscClaimedRecord<'_> {
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe {
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, self.index);
+            std::slice::from_raw_parts(payload, self.ring.layout.record_size)
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        let next_pos = self.pos + 1;
+        self.ring.dequeue_pos.store(next_pos, Ordering::Relaxed);
+        unsafe {
+            (*self.ring.header())
+                .dequeue_pos
+                .value
+                .store(next_pos, Ordering::Release);
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for FixedSpscClaimedRecord<'_> {
+    fn drop(&mut self) {
+        self.release();
     }
 }
 
@@ -364,6 +431,28 @@ mod tests {
         match ring.try_get() {
             TryGet::Loaded(data) => assert_eq!(data, b"cc"),
             TryGet::Empty => panic!("expected remaining message"),
+            TryGet::Closed => panic!("queue should be open"),
+        }
+    }
+
+    #[test]
+    fn fixed_spsc_claimed_get_holds_record_until_released() {
+        let ring = FixedSpscRing::create(1, 4).expect("ring");
+        assert!(matches!(ring.try_put(b"aaaa"), TryPut::Stored));
+
+        let claim = match ring.try_claim_get() {
+            FixedSpscTryGetClaim::Loaded(claim) => claim,
+            FixedSpscTryGetClaim::Empty => panic!("expected message"),
+            FixedSpscTryGetClaim::Closed => panic!("queue should be open"),
+        };
+        assert_eq!(claim.as_slice(), b"aaaa");
+        assert!(matches!(ring.try_put(b"bbbb"), TryPut::Full));
+
+        drop(claim);
+        assert!(matches!(ring.try_put(b"bbbb"), TryPut::Stored));
+        match ring.try_get() {
+            TryGet::Loaded(data) => assert_eq!(data, b"bbbb"),
+            TryGet::Empty => panic!("expected replacement message"),
             TryGet::Closed => panic!("queue should be open"),
         }
     }

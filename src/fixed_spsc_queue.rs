@@ -1,6 +1,6 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::fixed_spsc_ring::FixedSpscRing;
-use crate::ring::{deadline, wait_once, TryGet, TryGetMany, TryPut, TryPutMany};
+use crate::fixed_spsc_ring::{FixedSpscClaimedRecord, FixedSpscRing, FixedSpscTryGetClaim};
+use crate::ring::{deadline, wait_once, TryGetMany, TryPut, TryPutMany};
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyType};
@@ -166,10 +166,12 @@ impl FixedSpscQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        let data = py
-            .detach(|| self.get_vec_loop(block, deadline))
+        let claim = py
+            .detach(|| self.get_claim_loop(block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        Ok(PyBytes::new(py, &data).unbind())
+        let data = PyBytes::new(py, claim.as_slice()).unbind();
+        drop(claim);
+        Ok(data)
     }
 
     #[pyo3(signature = (max_messages, block = true, timeout = None))]
@@ -188,15 +190,19 @@ impl FixedSpscQueue {
         }
         let deadline = deadline(timeout);
         let first = py
-            .detach(|| self.get_vec_loop(block, deadline))
+            .detach(|| self.get_claim_loop(block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
         let mut out = Vec::with_capacity(max_messages);
-        out.push(PyBytes::new(py, &first).unbind());
+        out.push(PyBytes::new(py, first.as_slice()).unbind());
+        drop(first);
 
         while out.len() < max_messages {
-            match self.ring.try_get() {
-                TryGet::Loaded(data) => out.push(PyBytes::new(py, &data).unbind()),
-                TryGet::Empty | TryGet::Closed => break,
+            match self.ring.try_claim_get() {
+                FixedSpscTryGetClaim::Loaded(claim) => {
+                    out.push(PyBytes::new(py, claim.as_slice()).unbind());
+                    drop(claim);
+                }
+                FixedSpscTryGetClaim::Empty | FixedSpscTryGetClaim::Closed => break,
             }
         }
         Ok(out)
@@ -387,14 +393,18 @@ impl FixedSpscQueue {
         Ok(written)
     }
 
-    fn get_vec_loop(&self, block: bool, deadline: Option<Instant>) -> Result<Vec<u8>, QueueState> {
+    fn get_claim_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<FixedSpscClaimedRecord<'_>, QueueState> {
         let mut iteration = 0;
         loop {
-            match self.ring.try_get() {
-                TryGet::Loaded(data) => return Ok(data),
-                TryGet::Closed => return Err(QueueState::Closed),
-                TryGet::Empty if !block => return Err(QueueState::Empty),
-                TryGet::Empty => {
+            match self.ring.try_claim_get() {
+                FixedSpscTryGetClaim::Loaded(claim) => return Ok(claim),
+                FixedSpscTryGetClaim::Closed => return Err(QueueState::Closed),
+                FixedSpscTryGetClaim::Empty if !block => return Err(QueueState::Empty),
+                FixedSpscTryGetClaim::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }
