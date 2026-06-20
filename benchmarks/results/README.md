@@ -2,7 +2,9 @@
 
 This directory stores local benchmark outputs used to guide optimization.
 
-Each JSON file records queue name, topology, payload size, message count, process counts, capacity, slot size, Python version, platform, machine architecture, process start method, whether Torch was available, and the Torch version when present.
+Each JSON file records queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, whether Torch was available, and the Torch version when present.
+
+Latency is measured in a separate pass from throughput. Producers send payloads whose first eight bytes contain `time.perf_counter_ns()` at enqueue time; consumers compute elapsed time at dequeue and the harness records p50 and p99 in microseconds.
 
 Recorded local runs:
 

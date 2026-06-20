@@ -4,6 +4,7 @@ import argparse
 import json
 import multiprocessing as mp
 import platform
+import statistics
 import sys
 import time
 import warnings
@@ -37,6 +38,8 @@ class BenchResult:
     seconds: float
     messages_per_second: float
     mib_per_second: float
+    latency_p50_us: float
+    latency_p99_us: float
     python_version: str
     platform: str
     machine: str
@@ -53,6 +56,22 @@ def _producer(q, payload: bytes, count: int) -> None:
 def _consumer(q, count: int) -> None:
     for _ in range(count):
         q.get()
+
+
+def _latency_producer(q, payload_size: int, count: int) -> None:
+    padding = b"x" * max(payload_size - 8, 0)
+    for _ in range(count):
+        started_ns = time.perf_counter_ns()
+        q.put(started_ns.to_bytes(8, "little") + padding)
+
+
+def _latency_consumer(q, count: int, out: mp.Queue) -> None:
+    latencies_us: list[float] = []
+    for _ in range(count):
+        payload = q.get()
+        started_ns = int.from_bytes(payload[:8], "little")
+        latencies_us.append((time.perf_counter_ns() - started_ns) / 1000.0)
+    out.put(latencies_us)
 
 
 def _bench_queue(
@@ -113,6 +132,13 @@ def _bench_queue(
     if close is not None:
         close()
 
+    latency_p50_us, latency_p99_us = _bench_latency(
+        queue_factory=queue_factory,
+        topology=topology,
+        messages=min(consumed_total, 5000),
+        payload_size=payload_size,
+    )
+
     mib = (consumed_total * payload_size) / (1024 * 1024)
     torch_queue, torch_version = _load_torch_info()
     return BenchResult(
@@ -127,6 +153,8 @@ def _bench_queue(
         seconds=seconds,
         messages_per_second=consumed_total / seconds,
         mib_per_second=mib / seconds,
+        latency_p50_us=latency_p50_us,
+        latency_p99_us=latency_p99_us,
         python_version=sys.version.split()[0],
         platform=platform.platform(),
         machine=platform.machine(),
@@ -134,6 +162,70 @@ def _bench_queue(
         torch_available=torch_queue is not None,
         torch_version=torch_version,
     )
+
+
+def _bench_latency(
+    queue_factory: Callable[[], object],
+    topology: str,
+    messages: int,
+    payload_size: int,
+) -> tuple[float, float]:
+    ctx = mp.get_context("spawn")
+    if topology == "spsc":
+        producers = 1
+        consumers = 1
+    elif topology == "mpsc":
+        producers = 4
+        consumers = 1
+    elif topology == "mpmc":
+        producers = 4
+        consumers = 4
+    else:
+        raise ValueError(f"unknown topology {topology}")
+
+    per_producer = messages // producers
+    produced_total = per_producer * producers
+    per_consumer = produced_total // consumers
+    consumed_total = per_consumer * consumers
+    if consumed_total != produced_total:
+        raise ValueError("messages must divide evenly across producers and consumers")
+
+    q = queue_factory()
+    out = ctx.Queue()
+    consumer_processes = [
+        ctx.Process(target=_latency_consumer, args=(q, per_consumer, out))
+        for _ in range(consumers)
+    ]
+    producer_processes = [
+        ctx.Process(target=_latency_producer, args=(q, payload_size, per_producer))
+        for _ in range(producers)
+    ]
+
+    for process in consumer_processes:
+        process.start()
+    for process in producer_processes:
+        process.start()
+    for process in producer_processes:
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(f"latency producer exited with {process.exitcode}")
+    for process in consumer_processes:
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(f"latency consumer exited with {process.exitcode}")
+
+    latencies_us: list[float] = []
+    for _ in range(consumers):
+        latencies_us.extend(out.get(timeout=1))
+
+    close = getattr(q, "close", None)
+    if close is not None:
+        close()
+
+    latencies_us.sort()
+    p50 = statistics.median(latencies_us)
+    p99_index = min(len(latencies_us) - 1, max(0, int(len(latencies_us) * 0.99) - 1))
+    return p50, latencies_us[p99_index]
 
 
 def _queue_factories(capacity: int, slot_size: int):
@@ -183,12 +275,17 @@ def main() -> None:
 
     print(json.dumps(records, indent=2, sort_keys=True))
     print()
-    print(f"{'queue':34} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
+    print(
+        f"{'queue':34} {'msgs/s':>14} {'MiB/s':>12} "
+        f"{'p50 us':>12} {'p99 us':>12} {'seconds':>10}"
+    )
     for record in records:
         print(
             f"{record['queue']:34} "
             f"{record['messages_per_second']:14.0f} "
             f"{record['mib_per_second']:12.2f} "
+            f"{record['latency_p50_us']:12.2f} "
+            f"{record['latency_p99_us']:12.2f} "
             f"{record['seconds']:10.4f}"
         )
 
