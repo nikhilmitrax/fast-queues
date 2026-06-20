@@ -1,6 +1,7 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
 use crate::ring::{deadline, wait_once, SharedRing, TryGet, TryPut};
 use pyo3::prelude::*;
+use pyo3::types::PyType;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,6 +19,27 @@ impl Queue {
         Ok(Self {
             ring: Arc::new(ring),
         })
+    }
+
+    #[classmethod]
+    fn _from_descriptor(
+        _cls: &Bound<'_, PyType>,
+        name: String,
+        capacity: usize,
+        slot_size: usize,
+    ) -> PyResult<Self> {
+        let ring = SharedRing::open(&name, capacity, slot_size).map_err(runtime_error)?;
+        Ok(Self {
+            ring: Arc::new(ring),
+        })
+    }
+
+    fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
+        let module = py.import("fast_multiprocessing._rust")?;
+        let queue_type = module.getattr("Queue")?;
+        let rebuild = queue_type.getattr("_from_descriptor")?.unbind();
+        let (name, capacity, slot_size) = self.ring.descriptor();
+        Ok((rebuild, (name.to_string(), capacity, slot_size)))
     }
 
     #[getter]

@@ -34,7 +34,6 @@ impl SharedRing {
         Ok(Self { memory, layout })
     }
 
-    #[allow(dead_code)]
     pub fn open(name: &str, capacity: usize, slot_size: usize) -> Result<Self, String> {
         let layout = Layout::new(capacity, slot_size)?;
         let memory = SharedMemory::open(name, layout.total_len)?;
@@ -44,7 +43,6 @@ impl SharedRing {
         Ok(Self { memory, layout })
     }
 
-    #[allow(dead_code)]
     pub fn descriptor(&self) -> (&str, usize, usize) {
         (self.memory.name(), self.layout.capacity, self.layout.slot_size)
     }
