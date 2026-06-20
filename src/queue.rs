@@ -979,29 +979,34 @@ impl Queue {
         let mut count = 0;
         let mut iteration: u32 = 0;
         let target_stride = self.ring.slot_size();
-        let mut target = target_addr as *mut u8;
-        let mut lengths = lengths_addr as *mut usize;
         while count < max_messages {
-            match self.ring.try_get_claim() {
-                TryGetClaim::Loaded(claim) => {
-                    let data = claim.as_slice();
-                    unsafe {
-                        lengths.write(data.len());
-                        if !data.is_empty() {
-                            std::ptr::copy_nonoverlapping(data.as_ptr(), target, data.len());
-                        }
-                        target = target.add(target_stride);
-                        lengths = lengths.add(1);
-                    }
-                    drop(claim);
-                    count += 1;
+            let target = (target_addr + count * target_stride) as *mut u8;
+            let lengths = (lengths_addr + count * size_of::<usize>()) as *mut usize;
+            match unsafe {
+                self.ring.try_get_many_into_ptr_with_lengths(
+                    target,
+                    target_stride,
+                    lengths,
+                    max_messages - count,
+                )
+            } {
+                TryGetMany::Loaded(0) => return Ok(count),
+                TryGetMany::Loaded(loaded) => {
+                    count += loaded;
                     iteration = 0;
                 }
-                TryGetClaim::Closed if count > 0 => return Ok(count),
-                TryGetClaim::Closed => return Err(QueueState::Closed),
-                TryGetClaim::Empty if count > 0 => return Ok(count),
-                TryGetClaim::Empty if !block => return Err(QueueState::Empty),
-                TryGetClaim::Empty => {
+                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
+                TryGetMany::PayloadTooLarge(len) => {
+                    return Err(QueueState::PayloadTooLarge {
+                        len,
+                        payload_size: target_stride,
+                    });
+                }
+                TryGetMany::Closed if count > 0 => return Ok(count),
+                TryGetMany::Closed => return Err(QueueState::Closed),
+                TryGetMany::Empty if count > 0 => return Ok(count),
+                TryGetMany::Empty if !block => return Err(QueueState::Empty),
+                TryGetMany::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }
