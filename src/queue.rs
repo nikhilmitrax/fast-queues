@@ -15,7 +15,10 @@ use std::time::Instant;
 pub struct Queue {
     ring: Arc<SharedRing>,
     producer_claim_limit: usize,
+    producer_claim_limit_auto: bool,
 }
+
+const DEFAULT_PRODUCER_CLAIM_LIMIT: usize = 64;
 
 fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
     if let Ok(list) = messages.cast::<PyList>() {
@@ -27,16 +30,25 @@ fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
     0
 }
 
-fn normalize_producer_claim_limit(producer_claim_limit: Option<usize>) -> PyResult<usize> {
+fn normalize_producer_claim_limit_value(
+    producer_claim_limit: Option<usize>,
+) -> Result<(usize, bool), &'static str> {
     match producer_claim_limit {
-        Some(0) => Err(value_error("producer_claim_limit must be greater than 0")),
-        Some(limit) => Ok(limit),
-        None => Ok(usize::MAX),
+        Some(0) => Err("producer_claim_limit must be greater than 0"),
+        Some(limit) => Ok((limit, false)),
+        None => Ok((DEFAULT_PRODUCER_CLAIM_LIMIT, true)),
     }
 }
 
-fn optional_producer_claim_limit(producer_claim_limit: usize) -> Option<usize> {
-    if producer_claim_limit == usize::MAX {
+fn normalize_producer_claim_limit(producer_claim_limit: Option<usize>) -> PyResult<(usize, bool)> {
+    normalize_producer_claim_limit_value(producer_claim_limit).map_err(value_error)
+}
+
+fn optional_producer_claim_limit(
+    producer_claim_limit: usize,
+    producer_claim_limit_auto: bool,
+) -> Option<usize> {
+    if producer_claim_limit_auto {
         None
     } else {
         Some(producer_claim_limit)
@@ -53,7 +65,10 @@ fn producer_request_size(remaining: usize, block: bool, producer_claim_limit: us
 
 #[cfg(test)]
 mod tests {
-    use super::producer_request_size;
+    use super::{
+        normalize_producer_claim_limit_value, optional_producer_claim_limit, producer_request_size,
+        DEFAULT_PRODUCER_CLAIM_LIMIT,
+    };
 
     #[test]
     fn producer_request_size_preserves_default_blocking_batches() {
@@ -74,6 +89,43 @@ mod tests {
         assert_eq!(producer_request_size(128, false, 48), 128);
         assert_eq!(producer_request_size(4096, false, 48), 4096);
     }
+
+    #[test]
+    fn default_producer_claim_limit_uses_auto_cap() {
+        let (limit, is_auto) = normalize_producer_claim_limit_value(None).unwrap();
+
+        assert_eq!(limit, DEFAULT_PRODUCER_CLAIM_LIMIT);
+        assert!(is_auto);
+        assert_eq!(
+            producer_request_size(128, true, limit),
+            DEFAULT_PRODUCER_CLAIM_LIMIT
+        );
+    }
+
+    #[test]
+    fn explicit_producer_claim_limit_is_preserved() {
+        let (limit, is_auto) = normalize_producer_claim_limit_value(Some(48)).unwrap();
+
+        assert_eq!(limit, 48);
+        assert!(!is_auto);
+        assert_eq!(optional_producer_claim_limit(limit, is_auto), Some(48));
+    }
+
+    #[test]
+    fn auto_producer_claim_limit_stays_hidden_from_public_api() {
+        assert_eq!(
+            optional_producer_claim_limit(DEFAULT_PRODUCER_CLAIM_LIMIT, true),
+            None,
+        );
+    }
+
+    #[test]
+    fn zero_producer_claim_limit_is_rejected() {
+        assert_eq!(
+            normalize_producer_claim_limit_value(Some(0)),
+            Err("producer_claim_limit must be greater than 0"),
+        );
+    }
 }
 
 #[pymethods]
@@ -86,10 +138,12 @@ impl Queue {
         producer_claim_limit: Option<usize>,
     ) -> PyResult<Self> {
         let ring = SharedRing::create(capacity, slot_size).map_err(runtime_error)?;
-        let producer_claim_limit = normalize_producer_claim_limit(producer_claim_limit)?;
+        let (producer_claim_limit, producer_claim_limit_auto) =
+            normalize_producer_claim_limit(producer_claim_limit)?;
         Ok(Self {
             ring: Arc::new(ring),
             producer_claim_limit,
+            producer_claim_limit_auto,
         })
     }
 
@@ -103,10 +157,12 @@ impl Queue {
         producer_claim_limit: Option<usize>,
     ) -> PyResult<Self> {
         let ring = SharedRing::open(&name, capacity, slot_size).map_err(runtime_error)?;
-        let producer_claim_limit = normalize_producer_claim_limit(producer_claim_limit)?;
+        let (producer_claim_limit, producer_claim_limit_auto) =
+            normalize_producer_claim_limit(producer_claim_limit)?;
         Ok(Self {
             ring: Arc::new(ring),
             producer_claim_limit,
+            producer_claim_limit_auto,
         })
     }
 
@@ -124,7 +180,10 @@ impl Queue {
                 name.to_string(),
                 capacity,
                 slot_size,
-                optional_producer_claim_limit(self.producer_claim_limit),
+                optional_producer_claim_limit(
+                    self.producer_claim_limit,
+                    self.producer_claim_limit_auto,
+                ),
             ),
         ))
     }
@@ -141,7 +200,7 @@ impl Queue {
 
     #[getter]
     pub fn producer_claim_limit(&self) -> Option<usize> {
-        optional_producer_claim_limit(self.producer_claim_limit)
+        optional_producer_claim_limit(self.producer_claim_limit, self.producer_claim_limit_auto)
     }
 
     #[pyo3(signature = (data, block = true, timeout = None))]
