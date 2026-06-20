@@ -489,6 +489,8 @@ class FixedQueueBasicTests(unittest.TestCase):
         with self.assertRaises(std_queue.Full):
             q.put(b"bbbb", block=False)
         self.assertEqual(q.get(), b"aaaa")
+        q.put(b"cccc")
+        self.assertEqual(q.get_many(2), [b"cccc"])
         q.close()
 
     def test_size_state_helpers_reflect_ring_state(self) -> None:

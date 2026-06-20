@@ -1,7 +1,7 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
 use crate::ring::{
-    deadline, wait_once, FixedClaimedMessages, SharedRing, TryGetMany, TryGetManyFixedClaim,
-    TryPutMany,
+    deadline, wait_once, FixedClaimedMessage, FixedClaimedMessages, SharedRing, TryGetFixedClaim,
+    TryGetMany, TryGetManyFixedClaim, TryPut, TryPutMany,
 };
 use pyo3::buffer::PyBuffer;
 use pyo3::prelude::*;
@@ -86,8 +86,7 @@ impl FixedQueue {
         }
         let deadline = deadline(timeout);
         let source_addr = data.as_ptr() as usize;
-        py.detach(|| self.put_many_from_loop(source_addr, 1, block, deadline))
-            .map(|_| ())
+        py.detach(|| self.put_fixed_loop(source_addr, block, deadline))
             .map_err(|state| state.into_pyerr(py))
     }
 
@@ -164,10 +163,17 @@ impl FixedQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_fixed_vec_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            return Ok(PyBytes::new(py, &data).unbind());
+        }
+
         let claim = py
-            .detach(|| self.get_many_claim_loop(1, block, deadline))
+            .detach(|| self.get_fixed_claim_loop(block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        let data = PyBytes::new(py, claim.as_slice(0)).unbind();
+        let data = PyBytes::new(py, claim.as_slice()).unbind();
         drop(claim);
         Ok(data)
     }
@@ -187,6 +193,13 @@ impl FixedQueue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
+        if self.ring.capacity() == 1 {
+            let data = py
+                .detach(|| self.get_fixed_vec_loop(block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            return Ok(vec![PyBytes::new(py, &data).unbind()]);
+        }
+
         let claim = py
             .detach(|| self.get_many_claim_loop(max_messages, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
@@ -325,6 +338,30 @@ impl FixedQueue {
             .ok_or_else(|| value_error("required buffer length overflow"))
     }
 
+    fn put_fixed_loop(
+        &self,
+        source_addr: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<(), QueueState> {
+        let mut iteration: u32 = 0;
+        let source = source_addr as *const u8;
+        loop {
+            match unsafe { self.ring.try_put_fixed_from_ptr(source) } {
+                TryPut::Stored => return Ok(()),
+                TryPut::Closed => return Err(QueueState::Closed),
+                TryPut::Full if !block => return Err(QueueState::Full),
+                TryPut::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
     fn put_many_from_loop(
         &self,
         source_addr: usize,
@@ -434,6 +471,59 @@ impl FixedQueue {
             }
         }
         Ok(count)
+    }
+
+    fn get_fixed_claim_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<FixedClaimedMessage<'_>, QueueState> {
+        let mut iteration: u32 = 0;
+        loop {
+            match self.ring.try_get_fixed_claim() {
+                TryGetFixedClaim::Loaded(claim) => return Ok(claim),
+                TryGetFixedClaim::Closed => return Err(QueueState::Closed),
+                TryGetFixedClaim::Empty if !block => return Err(QueueState::Empty),
+                TryGetFixedClaim::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_fixed_vec_loop(
+        &self,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<u8>, QueueState> {
+        let mut iteration: u32 = 0;
+        let mut out = vec![0_u8; self.ring.slot_size()];
+        loop {
+            match unsafe {
+                self.ring.try_get_many_fixed_into_ptr_unchecked(
+                    out.as_mut_ptr(),
+                    self.ring.slot_size(),
+                    1,
+                )
+            } {
+                TryGetMany::Loaded(1) => return Ok(out),
+                TryGetMany::Loaded(_) => return Err(QueueState::Empty),
+                TryGetMany::Closed => return Err(QueueState::Closed),
+                TryGetMany::PayloadTooLarge(_) => unreachable!("fixed record size matches slot"),
+                TryGetMany::Empty if !block => return Err(QueueState::Empty),
+                TryGetMany::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
     }
 
     fn get_many_claim_loop(

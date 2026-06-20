@@ -45,6 +45,12 @@ pub enum TryGetClaim<'a> {
     Closed,
 }
 
+pub enum TryGetFixedClaim<'a> {
+    Loaded(FixedClaimedMessage<'a>),
+    Empty,
+    Closed,
+}
+
 pub enum TryGetManyClaim<'a> {
     Loaded(ClaimedMessages<'a>),
     Empty,
@@ -68,6 +74,13 @@ pub struct ClaimedMessage<'a> {
     index: usize,
     pos: u64,
     len: usize,
+    released: bool,
+}
+
+pub struct FixedClaimedMessage<'a> {
+    ring: &'a SharedRing,
+    index: usize,
+    pos: u64,
     released: bool,
 }
 
@@ -411,6 +424,50 @@ impl SharedRing {
                     slot.sequence.store(current + 1, Ordering::Release);
                 }
                 return TryPutMany::Stored(claim_count);
+            }
+        }
+    }
+
+    pub unsafe fn try_put_fixed_from_ptr(&self, source: *const u8) -> TryPut {
+        if self.is_closed() {
+            return TryPut::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.enqueue_pos.value.load(Ordering::Relaxed);
+                if capacity == 1 {
+                    let deq = header.dequeue_pos.value.load(Ordering::Acquire);
+                    if pos.saturating_sub(deq) >= capacity {
+                        return TryPut::Full;
+                    }
+                }
+                let index = (pos % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - pos as i64;
+                if diff == 0 {
+                    if header
+                        .enqueue_pos
+                        .value
+                        .compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    std::ptr::copy_nonoverlapping(
+                        source,
+                        payload_ptr(self.base(), &self.layout, index),
+                        self.layout.slot_size,
+                    );
+                    slot.sequence.store(pos + 1, Ordering::Release);
+                    return TryPut::Stored;
+                } else if diff < 0 {
+                    return TryPut::Full;
+                } else {
+                    std::hint::spin_loop();
+                }
             }
         }
     }
@@ -827,6 +884,42 @@ impl SharedRing {
         }
     }
 
+    pub fn try_get_fixed_claim(&self) -> TryGetFixedClaim<'_> {
+        if self.is_closed() {
+            return TryGetFixedClaim::Closed;
+        }
+        let capacity = self.layout.capacity as u64;
+        unsafe {
+            let header = &*self.header();
+            loop {
+                let pos = header.dequeue_pos.value.load(Ordering::Relaxed);
+                let index = (pos % capacity) as usize;
+                let slot = &*slot_meta_ptr(self.base(), &self.layout, index);
+                let seq = slot.sequence.load(Ordering::Acquire);
+                let diff = seq as i64 - (pos + 1) as i64;
+                if diff == 0 {
+                    if header
+                        .dequeue_pos
+                        .value
+                        .compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed)
+                        .is_ok()
+                    {
+                        return TryGetFixedClaim::Loaded(FixedClaimedMessage {
+                            ring: self,
+                            index,
+                            pos,
+                            released: false,
+                        });
+                    }
+                } else if diff < 0 {
+                    return TryGetFixedClaim::Empty;
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+    }
+
     pub fn try_get_many_fixed_claim(&self, max_messages: usize) -> TryGetManyFixedClaim<'_> {
         if max_messages == 0 {
             return TryGetManyFixedClaim::Loaded(FixedClaimedMessages {
@@ -1001,6 +1094,35 @@ impl Drop for ClaimedMessages<'_> {
 }
 
 impl Drop for ClaimedMessage<'_> {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+impl FixedClaimedMessage<'_> {
+    pub fn as_slice(&self) -> &[u8] {
+        unsafe {
+            let payload = payload_ptr(self.ring.base(), &self.ring.layout, self.index);
+            std::slice::from_raw_parts(payload, self.ring.layout.slot_size)
+        }
+    }
+
+    fn release(&mut self) {
+        if self.released {
+            return;
+        }
+        unsafe {
+            let slot = &*slot_meta_ptr(self.ring.base(), &self.ring.layout, self.index);
+            slot.sequence.store(
+                self.pos + self.ring.layout.capacity as u64,
+                Ordering::Release,
+            );
+        }
+        self.released = true;
+    }
+}
+
+impl Drop for FixedClaimedMessage<'_> {
     fn drop(&mut self) {
         self.release();
     }
@@ -1304,6 +1426,39 @@ mod tests {
 
         drop(claim);
         assert!(matches!(ring.try_put(b"dd"), TryPut::Stored));
+    }
+
+    #[test]
+    fn fixed_claimed_get_returns_full_slot_record_and_releases_on_drop() {
+        let ring = SharedRing::create(2, 2).expect("ring");
+        let payload = *b"aa";
+        let second = *b"bb";
+        let third = *b"cc";
+        assert!(matches!(
+            unsafe { ring.try_put_fixed_from_ptr(payload.as_ptr()) },
+            TryPut::Stored
+        ));
+
+        let claim = match ring.try_get_fixed_claim() {
+            TryGetFixedClaim::Loaded(claim) => claim,
+            TryGetFixedClaim::Empty => panic!("expected fixed record"),
+            TryGetFixedClaim::Closed => panic!("queue should be open"),
+        };
+        assert_eq!(claim.as_slice(), b"aa");
+        assert!(matches!(
+            unsafe { ring.try_put_fixed_from_ptr(second.as_ptr()) },
+            TryPut::Stored
+        ));
+        assert!(matches!(
+            unsafe { ring.try_put_fixed_from_ptr(third.as_ptr()) },
+            TryPut::Full
+        ));
+
+        drop(claim);
+        assert!(matches!(
+            unsafe { ring.try_put_fixed_from_ptr(third.as_ptr()) },
+            TryPut::Stored
+        ));
     }
 
     #[test]
