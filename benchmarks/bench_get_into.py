@@ -8,7 +8,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 
-from fast_multiprocessing import Queue
+from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue
 from fast_multiprocessing import build_profile as fast_build_profile
 
 try:
@@ -33,6 +33,60 @@ class GetIntoBenchResult:
     machine: str
     start_method: str
     fast_multiprocessing_build_profile: str
+
+
+QUEUE_FACTORIES = {
+    "queue": [
+        ("fast_multiprocessing.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size))
+    ],
+    "spsc": [
+        (
+            "fast_multiprocessing.SpscQueue",
+            lambda capacity, slot_size, payload_size: SpscQueue(capacity, slot_size),
+        )
+    ],
+    "fixed-queue": [
+        (
+            "fast_multiprocessing.FixedQueue",
+            lambda capacity, slot_size, payload_size: FixedQueue(capacity, payload_size),
+        )
+    ],
+    "fixed-spsc": [
+        (
+            "fast_multiprocessing.FixedSpscQueue",
+            lambda capacity, slot_size, payload_size: FixedSpscQueue(capacity, payload_size),
+        )
+    ],
+    "all": [
+        ("fast_multiprocessing.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size)),
+        (
+            "fast_multiprocessing.SpscQueue",
+            lambda capacity, slot_size, payload_size: SpscQueue(capacity, slot_size),
+        ),
+        (
+            "fast_multiprocessing.FixedQueue",
+            lambda capacity, slot_size, payload_size: FixedQueue(capacity, payload_size),
+        ),
+        (
+            "fast_multiprocessing.FixedSpscQueue",
+            lambda capacity, slot_size, payload_size: FixedSpscQueue(capacity, payload_size),
+        ),
+    ],
+}
+
+
+def _queue_factories_for_selection(queue_selection: str):
+    try:
+        return QUEUE_FACTORIES[queue_selection]
+    except KeyError as exc:
+        raise ValueError(f"unknown queue {queue_selection}") from exc
+
+
+def _queue_slot_size(q, requested_slot_size: int) -> int:
+    slot_size = getattr(q, "slot_size", requested_slot_size)
+    if callable(slot_size):
+        slot_size = slot_size()
+    return int(slot_size)
 
 
 def _bytes_consumer(q, count: int, start_event=None, ready_q=None) -> None:
@@ -69,6 +123,8 @@ def _get_into_memoryview_consumer(
 
 
 def _bench_mode(
+    queue_name: str,
+    queue_factory,
     receive_mode: str,
     messages: int,
     payload_size: int,
@@ -76,7 +132,8 @@ def _bench_mode(
     slot_size: int,
 ) -> GetIntoBenchResult:
     ctx = mp.get_context("spawn")
-    q = Queue(capacity=capacity, slot_size=slot_size)
+    q = queue_factory(capacity, slot_size, payload_size)
+    actual_slot_size = _queue_slot_size(q, slot_size)
     payload = b"x" * payload_size
     start_event = ctx.Event()
     ready_q = ctx.Queue()
@@ -86,12 +143,12 @@ def _bench_mode(
     elif receive_mode == "get_into":
         consumer = ctx.Process(
             target=_get_into_consumer,
-            args=(q, messages, slot_size, start_event, ready_q),
+            args=(q, messages, actual_slot_size, start_event, ready_q),
         )
     elif receive_mode == "get_into_memoryview":
         consumer = ctx.Process(
             target=_get_into_memoryview_consumer,
-            args=(q, messages, slot_size, start_event, ready_q),
+            args=(q, messages, actual_slot_size, start_event, ready_q),
         )
     else:
         raise ValueError(f"unknown receive_mode {receive_mode}")
@@ -114,12 +171,12 @@ def _bench_mode(
     ready_q.close()
     mib = (messages * payload_size) / (1024 * 1024)
     return GetIntoBenchResult(
-        queue="fast_multiprocessing.Queue",
+        queue=queue_name,
         receive_mode=receive_mode,
         payload_size=payload_size,
         messages=messages,
         capacity=capacity,
-        slot_size=slot_size,
+        slot_size=actual_slot_size,
         seconds=seconds,
         messages_per_second=messages / seconds,
         mib_per_second=mib / seconds,
@@ -137,12 +194,21 @@ def main() -> None:
     parser.add_argument("--payload-size", type=int, default=65_536)
     parser.add_argument("--capacity", type=int, default=256)
     parser.add_argument("--slot-size", type=int, default=65_536)
+    parser.add_argument(
+        "--queue",
+        choices=["all", "queue", "spsc", "fixed-queue", "fixed-spsc"],
+        default="all",
+    )
     parser.add_argument("--json-only", action="store_true")
     args = parser.parse_args()
 
+    queue_factories = _queue_factories_for_selection(args.queue)
+    receive_modes = ("bytes", "get_into", "get_into_memoryview")
     records = [
         asdict(
             _bench_mode(
+                queue_name,
+                queue_factory,
                 mode,
                 args.messages,
                 args.payload_size,
@@ -150,7 +216,8 @@ def main() -> None:
                 args.slot_size,
             )
         )
-        for mode in ("bytes", "get_into", "get_into_memoryview")
+        for queue_name, queue_factory in queue_factories
+        for mode in receive_modes
     ]
 
     if args.json_only:
@@ -159,10 +226,11 @@ def main() -> None:
 
     print(json.dumps(records, indent=2, sort_keys=True))
     print()
-    print(f"{'receive_mode':14} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
+    print(f"{'queue':30} {'receive_mode':20} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
     for record in records:
         print(
-            f"{record['receive_mode']:14} "
+            f"{record['queue']:30} "
+            f"{record['receive_mode']:20} "
             f"{record['messages_per_second']:14.0f} "
             f"{record['mib_per_second']:12.2f} "
             f"{record['seconds']:10.4f}"

@@ -33,6 +33,7 @@ pub struct SlotMeta {
 
 pub struct Layout {
     pub capacity: usize,
+    pub capacity_mask: u64,
     pub slot_size: usize,
     pub header_offset: usize,
     pub slots_offset: usize,
@@ -64,6 +65,7 @@ impl Layout {
             .ok_or_else(|| "shared memory size overflow".to_string())?;
         Ok(Self {
             capacity,
+            capacity_mask: power_of_two_capacity_mask(capacity as u64),
             slot_size,
             header_offset,
             slots_offset,
@@ -102,14 +104,17 @@ pub unsafe fn initialize_region(base: *mut u8, layout: &Layout) {
     }
 }
 
+#[inline(always)]
 pub unsafe fn header_ptr(base: *mut u8, layout: &Layout) -> *mut Header {
     base.add(layout.header_offset) as *mut Header
 }
 
+#[inline(always)]
 pub unsafe fn slot_meta_ptr(base: *mut u8, layout: &Layout, index: usize) -> *mut SlotMeta {
-    base.add(layout.slots_offset + index * size_of::<SlotMeta>()) as *mut SlotMeta
+    (base.add(layout.slots_offset) as *mut SlotMeta).add(index)
 }
 
+#[inline(always)]
 pub unsafe fn payload_ptr(base: *mut u8, layout: &Layout, index: usize) -> *mut u8 {
     base.add(layout.payload_offset + index * layout.slot_size)
 }
@@ -130,6 +135,34 @@ pub fn validate_header(header: &Header, layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
+#[inline(always)]
+pub(crate) fn power_of_two_capacity_mask(capacity: u64) -> u64 {
+    if capacity > 1 && capacity.is_power_of_two() {
+        capacity - 1
+    } else {
+        0
+    }
+}
+
+#[inline(always)]
+pub(crate) fn ring_index(pos: u64, capacity: u64, mask: u64) -> usize {
+    if mask != 0 {
+        (pos & mask) as usize
+    } else {
+        (pos % capacity) as usize
+    }
+}
+
+#[inline(always)]
+pub(crate) fn advance_ring_index(index: usize, capacity: usize) -> usize {
+    let next = index + 1;
+    if next == capacity {
+        0
+    } else {
+        next
+    }
+}
+
 fn align_up(value: usize, align: usize) -> usize {
     (value + align - 1) & !(align - 1)
 }
@@ -141,13 +174,38 @@ fn checked_mul(left: usize, right: usize) -> Result<usize, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::Layout;
+    use super::*;
 
     #[test]
     fn layout_computes_total_length() {
         let layout = Layout::new(4, 128).expect("layout");
         assert!(layout.total_len >= 512);
         assert_eq!(layout.capacity, 4);
+        assert_eq!(layout.capacity_mask, 3);
         assert_eq!(layout.slot_size, 128);
+
+        let non_power = Layout::new(3, 128).expect("layout");
+        assert_eq!(non_power.capacity_mask, 0);
+    }
+
+    #[test]
+    fn ring_index_uses_power_of_two_mask_and_preserves_modulo_semantics() {
+        let mask = power_of_two_capacity_mask(8);
+        assert_eq!(mask, 7);
+        assert_eq!(ring_index(0, 8, mask), 0);
+        assert_eq!(ring_index(7, 8, mask), 7);
+        assert_eq!(ring_index(8, 8, mask), 0);
+        assert_eq!(ring_index(15, 8, mask), 7);
+
+        let no_mask = power_of_two_capacity_mask(6);
+        assert_eq!(no_mask, 0);
+        assert_eq!(ring_index(0, 6, no_mask), 0);
+        assert_eq!(ring_index(5, 6, no_mask), 5);
+        assert_eq!(ring_index(6, 6, no_mask), 0);
+        assert_eq!(ring_index(13, 6, no_mask), 1);
+
+        let capacity_one_mask = power_of_two_capacity_mask(1);
+        assert_eq!(capacity_one_mask, 0);
+        assert_eq!(ring_index(13, 1, capacity_one_mask), 0);
     }
 }

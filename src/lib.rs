@@ -3,6 +3,7 @@ mod fixed_queue;
 mod fixed_spsc_queue;
 mod fixed_spsc_ring;
 mod layout;
+mod length_buffer;
 mod queue;
 mod repeated_payload;
 mod ring;

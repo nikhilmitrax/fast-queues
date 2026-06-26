@@ -12,6 +12,17 @@ except ModuleNotFoundError:
     from benchmarks.bench_batch import _bench_mode
 
 
+SWEEP_MODES = (
+    "batch_from_bytes_fixed_into_count_unchecked",
+    "batch_from_bytes_fixed_into_lengths",
+    "batch_from_fixed_into_count_unchecked",
+    "batch_from_into_lengths",
+    "batch_repeated_fixed_into_lengths",
+    "batch_repeated_fixed_into_count_unchecked",
+    "batch_repeated_fixed_into_lengths_unchecked",
+)
+
+
 def _parse_int_list(value: str, name: str) -> list[int]:
     out = []
     for part in value.split(","):
@@ -27,12 +38,37 @@ def _parse_int_list(value: str, name: str) -> list[int]:
     return out
 
 
+def _parse_modes(value: str) -> list[str]:
+    modes = []
+    for part in value.split(","):
+        mode = part.strip()
+        if not mode:
+            continue
+        if mode == "all":
+            return list(SWEEP_MODES)
+        if mode not in SWEEP_MODES:
+            raise ValueError(f"unknown mode {mode}")
+        modes.append(mode)
+    if not modes:
+        raise ValueError("modes must include at least one value")
+    return modes
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--messages", type=int, default=10_000_000)
     parser.add_argument("--payload-size", type=int, default=64)
     parser.add_argument("--capacities", default="4096,8192,16384")
     parser.add_argument("--batch-sizes", default="512,1024,2048,4096")
+    parser.add_argument(
+        "--mode",
+        choices=SWEEP_MODES,
+        default="batch_from_bytes_fixed_into_count_unchecked",
+    )
+    parser.add_argument(
+        "--modes",
+        help="comma-separated sweep modes, or all",
+    )
     parser.add_argument("--json-only", action="store_true")
     args = parser.parse_args()
 
@@ -43,6 +79,7 @@ def main() -> None:
 
     capacities = _parse_int_list(args.capacities, "capacities")
     batch_sizes = _parse_int_list(args.batch_sizes, "batch_sizes")
+    modes = _parse_modes(args.modes) if args.modes is not None else [args.mode]
     records = [
         asdict(
             _bench_mode(
@@ -51,7 +88,8 @@ def main() -> None:
                     capacity=capacity,
                     record_size=payload_size,
                 ),
-                "batch_from_fixed_into_count_unchecked",
+                mode,
+                "spsc",
                 args.messages,
                 args.payload_size,
                 batch_size,
@@ -60,6 +98,7 @@ def main() -> None:
                 None,
             )
         )
+        for mode in modes
         for capacity in capacities
         for batch_size in batch_sizes
     ]

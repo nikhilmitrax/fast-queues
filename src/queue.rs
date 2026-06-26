@@ -1,10 +1,16 @@
 use crate::error::{queue_empty, queue_full, runtime_error, value_error};
-use crate::repeated_payload::{repeated_bytes_batch, RepeatedPayload};
+use crate::length_buffer::{fill_repeated_u64_lengths, WritableLengthBuffer};
+use crate::repeated_payload::{
+    borrowed_bytes_payload, checked_bytes_payload, list_item_ptrs, repeated_bytes_batch,
+    tuple_item_ptrs, RepeatedPayload,
+};
 use crate::ring::{
-    deadline, wait_once, ClaimedMessage, ClaimedMessages, ClaimedSlot, SharedBatchPayload,
-    SharedRing, TryGet, TryGetClaim, TryGetMany, TryGetManyClaim, TryPut, TryPutClaim, TryPutMany,
+    deadline, wait_once, ClaimedMessage, ClaimedMessages, SharedBatchPayload, SharedRing,
+    TryGetClaim, TryGetFixedInto, TryGetInto, TryGetMany, TryGetManyClaim, TryGetManyFixedInto,
+    TryPut, TryPutMany,
 };
 use pyo3::buffer::PyBuffer;
+use pyo3::ffi;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyTuple, PyType};
 use std::mem::size_of;
@@ -20,14 +26,9 @@ pub struct Queue {
 
 const DEFAULT_PRODUCER_CLAIM_LIMIT: usize = 64;
 
-fn sequence_capacity_hint(messages: &Bound<'_, PyAny>) -> usize {
-    if let Ok(list) = messages.cast::<PyList>() {
-        return list.len();
-    }
-    if let Ok(tuple) = messages.cast::<PyTuple>() {
-        return tuple.len();
-    }
-    0
+#[inline(always)]
+fn use_full_slot_copy_path(payload_size: usize, slot_size: usize) -> bool {
+    payload_size == slot_size
 }
 
 fn normalize_producer_claim_limit_value(
@@ -55,39 +56,42 @@ fn optional_producer_claim_limit(
     }
 }
 
-fn producer_request_size(remaining: usize, block: bool, producer_claim_limit: usize) -> usize {
-    if block {
-        remaining.min(producer_claim_limit)
-    } else {
-        remaining
-    }
+#[inline(always)]
+fn producer_request_size(remaining: usize, producer_request_limit: usize) -> usize {
+    remaining.min(producer_request_limit)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
         normalize_producer_claim_limit_value, optional_producer_claim_limit, producer_request_size,
-        DEFAULT_PRODUCER_CLAIM_LIMIT,
+        use_full_slot_copy_path, Queue, QueueState, DEFAULT_PRODUCER_CLAIM_LIMIT,
     };
 
     #[test]
+    fn full_slot_copy_path_covers_default_batch_sized_transfers() {
+        assert!(use_full_slot_copy_path(64, 64));
+        assert!(!use_full_slot_copy_path(32, 64));
+    }
+
+    #[test]
     fn producer_request_size_preserves_default_blocking_batches() {
-        assert_eq!(producer_request_size(128, true, usize::MAX), 128);
-        assert_eq!(producer_request_size(4096, true, usize::MAX), 4096);
+        assert_eq!(producer_request_size(128, usize::MAX), 128);
+        assert_eq!(producer_request_size(4096, usize::MAX), 4096);
     }
 
     #[test]
     fn producer_request_size_caps_blocking_batches_with_limit() {
-        assert_eq!(producer_request_size(1, true, 48), 1);
-        assert_eq!(producer_request_size(48, true, 48), 48);
-        assert_eq!(producer_request_size(128, true, 48), 48);
-        assert_eq!(producer_request_size(4096, true, 48), 48);
+        assert_eq!(producer_request_size(1, 48), 1);
+        assert_eq!(producer_request_size(48, 48), 48);
+        assert_eq!(producer_request_size(128, 48), 48);
+        assert_eq!(producer_request_size(4096, 48), 48);
     }
 
     #[test]
     fn producer_request_size_preserves_nonblocking_batches() {
-        assert_eq!(producer_request_size(128, false, 48), 128);
-        assert_eq!(producer_request_size(4096, false, 48), 4096);
+        assert_eq!(producer_request_size(128, usize::MAX), 128);
+        assert_eq!(producer_request_size(4096, usize::MAX), 4096);
     }
 
     #[test]
@@ -97,7 +101,7 @@ mod tests {
         assert_eq!(limit, DEFAULT_PRODUCER_CLAIM_LIMIT);
         assert!(is_auto);
         assert_eq!(
-            producer_request_size(128, true, limit),
+            producer_request_size(128, limit),
             DEFAULT_PRODUCER_CLAIM_LIMIT
         );
     }
@@ -125,6 +129,19 @@ mod tests {
             normalize_producer_claim_limit_value(Some(0)),
             Err("producer_claim_limit must be greater than 0"),
         );
+    }
+
+    #[test]
+    fn queue_exposes_direct_u64_length_receive_loop() {
+        let _method: fn(
+            &Queue,
+            usize,
+            usize,
+            usize,
+            usize,
+            bool,
+            Option<std::time::Instant>,
+        ) -> Result<usize, QueueState> = Queue::get_many_into_u64_lengths_loop;
     }
 }
 
@@ -211,19 +228,28 @@ impl Queue {
         block: bool,
         timeout: Option<f64>,
     ) -> PyResult<()> {
-        if data.len() > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        let payload_size = data.len();
+        if payload_size > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                data.len(),
-                self.ring.slot_size()
+                payload_size, slot_size
             )));
         }
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        py.detach(|| self.put_loop(data, block, deadline))
+        let source_addr = data.as_ptr() as usize;
+        if payload_size == slot_size {
+            py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+                .map_err(|state| state.into_pyerr(py))
+        } else {
+            py.detach(|| {
+                self.put_from_ptr_loop(source_addr, payload_size, slot_size, block, deadline)
+            })
             .map_err(|state| state.into_pyerr(py))
+        }
     }
 
     #[pyo3(signature = (messages, block = true, timeout = None))]
@@ -237,81 +263,198 @@ impl Queue {
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
-        if let Some(batch) = repeated_bytes_batch(messages, self.ring.slot_size())? {
+        let slot_size = self.ring.slot_size();
+        let list = messages.cast::<PyList>().ok();
+        let tuple = if list.is_none() {
+            messages.cast::<PyTuple>().ok()
+        } else {
+            None
+        };
+        if let Some(batch) = repeated_bytes_batch(list, tuple, slot_size)? {
+            let source_addr = batch.payload.ptr();
+            let payload_size = batch.payload.len();
+            let count = batch.count;
             let deadline = deadline(timeout);
-            let result = py.detach(|| {
-                self.put_many_repeated_loop(
-                    batch.payload.ptr(),
-                    batch.payload.len(),
-                    batch.count,
-                    block,
-                    deadline,
-                )
-            });
+            let result = if count == 1 {
+                let result = if payload_size == slot_size {
+                    py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+                } else {
+                    py.detach(|| {
+                        self.put_from_ptr_loop(
+                            source_addr,
+                            payload_size,
+                            slot_size,
+                            block,
+                            deadline,
+                        )
+                    })
+                };
+                result.map(|_| 1)
+            } else {
+                py.detach(|| {
+                    self.put_many_repeated_loop(
+                        source_addr,
+                        payload_size,
+                        slot_size,
+                        count,
+                        block,
+                        deadline,
+                    )
+                })
+            };
             drop(batch.owner);
             return result.map_err(|state: QueueState| state.into_pyerr(py));
         }
-        let capacity_hint = sequence_capacity_hint(messages);
+        let capacity_hint = list.as_ref().map_or_else(
+            || tuple.as_ref().map_or(0, |tuple| tuple.len()),
+            |list| list.len(),
+        );
         let mut first_owner: Option<Py<PyBytes>> = None;
         let mut owners: Vec<Py<PyBytes>> = Vec::new();
         let mut payloads: Vec<SharedBatchPayload> = Vec::new();
+        let mut payload_ptrs: Vec<usize> = Vec::new();
         let mut repeated_payload: Option<RepeatedPayload> = None;
+        let mut repeated_item_ptr: Option<*mut ffi::PyObject> = None;
         let mut repeated_count = 0;
         let mut all_payloads_same = true;
-        for item in messages.try_iter()? {
-            let item = item?;
-            let bytes = item.cast::<PyBytes>()?;
-            let data = bytes.as_bytes();
-            if data.len() > self.ring.slot_size() {
+        let mut all_payloads_full_slot = true;
+        let mut push_item_ptr = |item_ptr: *mut ffi::PyObject, own_payload: bool| -> PyResult<()> {
+            if all_payloads_same && repeated_item_ptr == Some(item_ptr) {
+                repeated_count += 1;
+                return Ok(());
+            }
+            let borrowed = if own_payload {
+                unsafe { borrowed_bytes_payload(py, item_ptr)? }
+            } else {
+                unsafe { checked_bytes_payload(py, item_ptr)? }
+            };
+            let payload = borrowed.payload;
+            if payload.len() > slot_size {
                 return Err(value_error(format!(
                     "payload length {} exceeds slot_size {}",
-                    data.len(),
-                    self.ring.slot_size()
+                    payload.len(),
+                    slot_size
                 )));
             }
-            let payload = RepeatedPayload::new(data.as_ptr() as usize, data.len());
+            let payload_full_slot = payload.len() == slot_size;
             if all_payloads_same {
                 if let Some(first_payload) = repeated_payload {
-                    if first_payload.matches(payload.ptr(), payload.len()) {
+                    if first_payload.matches(payload) {
                         repeated_count += 1;
-                        continue;
+                        return Ok(());
                     }
                     all_payloads_same = false;
-                    payloads.reserve(capacity_hint.max(repeated_count + 1));
-                    owners.reserve(capacity_hint.max(repeated_count + 1));
-                    payloads.resize(
-                        repeated_count,
-                        SharedBatchPayload {
-                            ptr: first_payload.ptr(),
-                            len: first_payload.len(),
-                        },
-                    );
+                    if first_payload.len() == slot_size && payload_full_slot {
+                        payload_ptrs.reserve(capacity_hint.max(repeated_count + 1));
+                        payload_ptrs.resize(repeated_count, first_payload.ptr());
+                    } else {
+                        all_payloads_full_slot = false;
+                        payloads.reserve(capacity_hint.max(repeated_count + 1));
+                        payloads.resize(
+                            repeated_count,
+                            SharedBatchPayload {
+                                ptr: first_payload.ptr(),
+                                len: first_payload.len(),
+                            },
+                        );
+                    }
+                    if first_owner.is_some() || borrowed.owner.is_some() {
+                        owners.reserve(capacity_hint.max(repeated_count + 1));
+                    }
                     if let Some(owner) = first_owner.take() {
                         owners.push(owner);
                     }
                 } else {
                     repeated_payload = Some(payload);
+                    repeated_item_ptr = Some(item_ptr);
                     repeated_count = 1;
-                    first_owner = Some(bytes.clone().unbind());
-                    continue;
+                    first_owner = borrowed.owner;
+                    return Ok(());
                 }
             }
-            payloads.push(SharedBatchPayload {
-                ptr: payload.ptr(),
-                len: payload.len(),
-            });
-            owners.push(bytes.clone().unbind());
+            if all_payloads_full_slot && payload_full_slot {
+                payload_ptrs.push(payload.ptr());
+            } else {
+                if all_payloads_full_slot {
+                    all_payloads_full_slot = false;
+                    payloads.reserve(capacity_hint.max(payload_ptrs.len() + 1));
+                    payloads.extend(payload_ptrs.drain(..).map(|ptr| SharedBatchPayload {
+                        ptr,
+                        len: slot_size,
+                    }));
+                }
+                payloads.push(SharedBatchPayload {
+                    ptr: payload.ptr(),
+                    len: payload.len(),
+                });
+            }
+            if let Some(owner) = borrowed.owner {
+                owners.push(owner);
+            }
+            Ok(())
+        };
+        if let Some(list) = list {
+            let item_ptrs = unsafe { list_item_ptrs(list) };
+            for index in 0..list.len() {
+                let item_ptr = unsafe { *item_ptrs.add(index) };
+                push_item_ptr(item_ptr, true)?;
+            }
+        } else if let Some(tuple) = tuple {
+            let item_ptrs = unsafe { tuple_item_ptrs(tuple) };
+            for index in 0..tuple.len() {
+                let item_ptr = unsafe { *item_ptrs.add(index) };
+                push_item_ptr(item_ptr, false)?;
+            }
+        } else {
+            for item in messages.try_iter()? {
+                let item = item?;
+                let item_ptr = item.as_ptr();
+                push_item_ptr(item_ptr, true)?;
+            }
         }
         let count = if all_payloads_same {
             repeated_count
+        } else if all_payloads_full_slot {
+            payload_ptrs.len()
         } else {
             payloads.len()
         };
         let deadline = deadline(timeout);
         let result = if all_payloads_same {
             let payload = repeated_payload.unwrap_or(RepeatedPayload::new(0, 0));
+            let source_addr = payload.ptr();
+            let payload_size = payload.len();
+            if count == 1 {
+                let result = if payload_size == slot_size {
+                    py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+                } else {
+                    py.detach(|| {
+                        self.put_from_ptr_loop(
+                            source_addr,
+                            payload_size,
+                            slot_size,
+                            block,
+                            deadline,
+                        )
+                    })
+                };
+                result.map(|_| 1)
+            } else {
+                py.detach(|| {
+                    self.put_many_repeated_loop(
+                        source_addr,
+                        payload_size,
+                        slot_size,
+                        count,
+                        block,
+                        deadline,
+                    )
+                })
+            }
+        } else if all_payloads_full_slot {
+            let payload_ptrs_addr = payload_ptrs.as_ptr() as usize;
             py.detach(|| {
-                self.put_many_repeated_loop(payload.ptr(), payload.len(), count, block, deadline)
+                self.put_many_full_slot_ptrs_loop(payload_ptrs_addr, count, block, deadline)
             })
         } else {
             let payloads_addr = payloads.as_ptr() as usize;
@@ -334,11 +477,12 @@ impl Queue {
         if count == 0 {
             return Err(value_error("count must be greater than 0"));
         }
-        if data.len() > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        let payload_size = data.len();
+        if payload_size > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                data.len(),
-                self.ring.slot_size()
+                payload_size, slot_size
             )));
         }
         if timeout.is_some() && !block {
@@ -346,10 +490,28 @@ impl Queue {
         }
 
         let source_addr = data.as_ptr() as usize;
-        let payload_size = data.len();
         let deadline = deadline(timeout);
-        py.detach(|| self.put_many_repeated_loop(source_addr, payload_size, count, block, deadline))
-            .map_err(|state| state.into_pyerr(py))
+        if count == 1 {
+            let result = if payload_size == slot_size {
+                py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+            } else {
+                py.detach(|| {
+                    self.put_from_ptr_loop(source_addr, payload_size, slot_size, block, deadline)
+                })
+            };
+            return result.map(|_| 1).map_err(|state| state.into_pyerr(py));
+        }
+        py.detach(|| {
+            self.put_many_repeated_loop(
+                source_addr,
+                payload_size,
+                slot_size,
+                count,
+                block,
+                deadline,
+            )
+        })
+        .map_err(|state| state.into_pyerr(py))
     }
 
     #[pyo3(signature = (data, block = true, timeout = None))]
@@ -362,11 +524,11 @@ impl Queue {
     ) -> PyResult<()> {
         let buffer = PyBuffer::<u8>::get(data)?;
         let payload_len = buffer.len_bytes();
-        if payload_len > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        if payload_len > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                payload_len,
-                self.ring.slot_size()
+                payload_len, slot_size
             )));
         }
         if timeout.is_some() && !block {
@@ -374,26 +536,29 @@ impl Queue {
         }
         let deadline = deadline(timeout);
         if buffer.is_c_contiguous() {
-            let source = buffer.buf_ptr() as *const u8;
-            let mut claim = py
-                .detach(|| self.put_claim_loop(block, deadline))
-                .map_err(|state| state.into_pyerr(py))?;
-            if payload_len > 0 {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        source,
-                        claim.as_mut_slice().as_mut_ptr(),
-                        payload_len,
-                    );
-                }
+            let source_addr = buffer.buf_ptr() as usize;
+            if payload_len == slot_size {
+                py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+                    .map_err(|state| state.into_pyerr(py))
+            } else {
+                py.detach(|| {
+                    self.put_from_ptr_loop(source_addr, payload_len, slot_size, block, deadline)
+                })
+                .map_err(|state| state.into_pyerr(py))
             }
-            claim.publish(payload_len);
-            return Ok(());
+        } else {
+            let data = buffer.to_vec(py)?;
+            let source_addr = data.as_ptr() as usize;
+            if payload_len == slot_size {
+                py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+                    .map_err(|state| state.into_pyerr(py))
+            } else {
+                py.detach(|| {
+                    self.put_from_ptr_loop(source_addr, payload_len, slot_size, block, deadline)
+                })
+                .map_err(|state| state.into_pyerr(py))
+            }
         }
-
-        let data = buffer.to_vec(py)?;
-        py.detach(|| self.put_loop(&data, block, deadline))
-            .map_err(|state| state.into_pyerr(py))
     }
 
     #[pyo3(signature = (buffer, payload_size, max_messages, block = true, timeout = None))]
@@ -409,25 +574,47 @@ impl Queue {
         if max_messages == 0 {
             return Err(value_error("max_messages must be greater than 0"));
         }
-        if payload_size > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        if payload_size > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                payload_size,
-                self.ring.slot_size()
+                payload_size, slot_size
             )));
         }
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let buffer = PyBuffer::<u8>::get(buffer)?;
+        let buffer_len = buffer.len_bytes();
+        if max_messages == 1 {
+            if buffer_len < payload_size {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, payload_size
+                )));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let source_addr = buffer.buf_ptr() as usize;
+            let deadline = deadline(timeout);
+            let result = if payload_size == slot_size {
+                py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+            } else {
+                py.detach(|| {
+                    self.put_from_ptr_loop(source_addr, payload_size, slot_size, block, deadline)
+                })
+            };
+            return result.map(|_| 1).map_err(|state| state.into_pyerr(py));
+        }
         let required_len = payload_size
             .checked_mul(max_messages)
             .ok_or_else(|| value_error("required buffer length overflow"))?;
-        if buffer.len_bytes() < required_len {
+        if buffer_len < required_len {
             return Err(value_error(format!(
                 "buffer length {} is smaller than required {}",
-                buffer.len_bytes(),
-                required_len
+                buffer_len, required_len
             )));
         }
         if !buffer.is_c_contiguous() {
@@ -437,7 +624,82 @@ impl Queue {
         let source_addr = buffer.buf_ptr() as usize;
         let deadline = deadline(timeout);
         py.detach(|| {
-            self.put_many_from_loop(source_addr, payload_size, max_messages, block, deadline)
+            self.put_many_from_loop(
+                source_addr,
+                payload_size,
+                slot_size,
+                max_messages,
+                block,
+                deadline,
+            )
+        })
+        .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (data, payload_size, max_messages, block = true, timeout = None))]
+    pub fn put_many_from_bytes(
+        &self,
+        py: Python<'_>,
+        data: &[u8],
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        let slot_size = self.ring.slot_size();
+        if payload_size > slot_size {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                payload_size, slot_size
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let data_len = data.len();
+        if max_messages == 1 {
+            if data_len < payload_size {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    data_len, payload_size
+                )));
+            }
+
+            let source_addr = data.as_ptr() as usize;
+            let deadline = deadline(timeout);
+            let result = if payload_size == slot_size {
+                py.detach(|| self.put_full_slot_from_ptr_loop(source_addr, block, deadline))
+            } else {
+                py.detach(|| {
+                    self.put_from_ptr_loop(source_addr, payload_size, slot_size, block, deadline)
+                })
+            };
+            return result.map(|_| 1).map_err(|state| state.into_pyerr(py));
+        }
+        let required_len = payload_size
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if data_len < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                data_len, required_len
+            )));
+        }
+
+        let source_addr = data.as_ptr() as usize;
+        let deadline = deadline(timeout);
+        py.detach(|| {
+            self.put_many_from_loop(
+                source_addr,
+                payload_size,
+                slot_size,
+                max_messages,
+                block,
+                deadline,
+            )
         })
         .map_err(|state| state.into_pyerr(py))
     }
@@ -448,13 +710,6 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        if self.ring.capacity() == 1 {
-            let data = py
-                .detach(|| self.get_loop(block, deadline))
-                .map_err(|state| state.into_pyerr(py))?;
-            return Ok(PyBytes::new(py, &data).unbind());
-        }
-
         let claim = py
             .detach(|| self.get_claim_loop(block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
@@ -478,20 +733,20 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        let mut out = Vec::with_capacity(max_messages);
-        if self.ring.capacity() == 1 {
-            let data = py
-                .detach(|| self.get_loop(block, deadline))
+        if max_messages == 1 {
+            let claim = py
+                .detach(|| self.get_claim_loop(block, deadline))
                 .map_err(|state| state.into_pyerr(py))?;
-            out.push(PyBytes::new(py, &data).unbind());
-            return Ok(out);
+            let data = PyBytes::new(py, claim.as_slice()).unbind();
+            drop(claim);
+            return Ok(vec![data]);
         }
-
         let claim = py
             .detach(|| self.get_many_claim_loop(max_messages, block, deadline))
             .map_err(|state| state.into_pyerr(py))?;
-        out.reserve(claim.len().saturating_sub(out.len()));
-        for index in 0..claim.len() {
+        let count = claim.len();
+        let mut out = Vec::with_capacity(count);
+        for index in 0..count {
             out.push(PyBytes::new(py, claim.as_slice(index)).unbind());
         }
         drop(claim);
@@ -514,16 +769,36 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let buffer = PyBuffer::<u8>::get(buffer)?;
-        let required_len = self
-            .ring
-            .slot_size()
+        let buffer_len = buffer.len_bytes();
+        let target_stride = self.ring.slot_size();
+        if max_messages == 1 {
+            if buffer_len < target_stride {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, target_stride
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let deadline = deadline(timeout);
+            let target_addr = buffer.buf_ptr() as usize;
+            let length = py
+                .detach(|| self.get_into_ptr_loop(target_addr, target_stride, block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            return Ok(vec![length]);
+        }
+        let required_len = target_stride
             .checked_mul(max_messages)
             .ok_or_else(|| value_error("required buffer length overflow"))?;
-        if buffer.len_bytes() < required_len {
+        if buffer_len < required_len {
             return Err(value_error(format!(
                 "buffer length {} is smaller than required {}",
-                buffer.len_bytes(),
-                required_len
+                buffer_len, required_len
             )));
         }
         if buffer.readonly() {
@@ -535,22 +810,6 @@ impl Queue {
 
         let deadline = deadline(timeout);
         let target_addr = buffer.buf_ptr() as usize;
-        if self.ring.capacity() == 1 {
-            let data = py
-                .detach(|| self.get_loop(block, deadline))
-                .map_err(|state| state.into_pyerr(py))?;
-            if !data.is_empty() {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        data.as_ptr(),
-                        target_addr as *mut u8,
-                        data.len(),
-                    );
-                }
-            }
-            return Ok(vec![data.len()]);
-        }
-
         let mut lengths = Vec::with_capacity(max_messages);
         let lengths_addr = lengths.as_mut_ptr() as usize;
         let copied = py
@@ -558,6 +817,7 @@ impl Queue {
                 self.get_many_into_lengths_loop(
                     target_addr,
                     lengths_addr,
+                    target_stride,
                     max_messages,
                     block,
                     deadline,
@@ -568,6 +828,92 @@ impl Queue {
             lengths.set_len(copied);
         }
         Ok(lengths)
+    }
+
+    #[pyo3(signature = (buffer, lengths, max_messages, block = true, timeout = None))]
+    pub fn get_many_into_lengths(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        lengths: &Bound<'_, PyAny>,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let buffer_len = buffer.len_bytes();
+        let target_stride = self.ring.slot_size();
+        if max_messages == 1 {
+            if buffer_len < target_stride {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, target_stride
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let length_record_size = size_of::<u64>();
+            let lengths = WritableLengthBuffer::get(lengths, length_record_size)?;
+
+            let deadline = deadline(timeout);
+            let lengths_addr = lengths.buf_addr();
+            let target_addr = buffer.buf_ptr() as usize;
+            let length = py
+                .detach(|| self.get_into_ptr_loop(target_addr, target_stride, block, deadline))
+                .map_err(|state| state.into_pyerr(py))?;
+            unsafe {
+                std::ptr::write_unaligned(lengths_addr as *mut u64, length as u64);
+            }
+            return Ok(1);
+        }
+        let required_len = target_stride
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer_len < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer_len, required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let required_lengths_len = size_of::<u64>()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required lengths buffer length overflow"))?;
+        let lengths = WritableLengthBuffer::get(lengths, required_lengths_len)?;
+
+        let deadline = deadline(timeout);
+        let lengths_addr = lengths.buf_addr();
+        let target_addr = buffer.buf_ptr() as usize;
+        let copied = py
+            .detach(|| {
+                self.get_many_into_u64_lengths_loop(
+                    target_addr,
+                    lengths_addr,
+                    target_stride,
+                    max_messages,
+                    block,
+                    deadline,
+                )
+            })
+            .map_err(|state| state.into_pyerr(py))?;
+        Ok(copied)
     }
 
     #[pyo3(signature = (buffer, max_messages, block = true, timeout = None))]
@@ -586,16 +932,36 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let buffer = PyBuffer::<u8>::get(buffer)?;
-        let required_len = self
-            .ring
-            .slot_size()
+        let buffer_len = buffer.len_bytes();
+        let target_stride = self.ring.slot_size();
+        if max_messages == 1 {
+            if buffer_len < target_stride {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, target_stride
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let deadline = deadline(timeout);
+            let target_addr = buffer.buf_ptr() as usize;
+            return py
+                .detach(|| self.get_into_ptr_loop(target_addr, target_stride, block, deadline))
+                .map(|_| 1)
+                .map_err(|state| state.into_pyerr(py));
+        }
+        let required_len = target_stride
             .checked_mul(max_messages)
             .ok_or_else(|| value_error("required buffer length overflow"))?;
-        if buffer.len_bytes() < required_len {
+        if buffer_len < required_len {
             return Err(value_error(format!(
                 "buffer length {} is smaller than required {}",
-                buffer.len_bytes(),
-                required_len
+                buffer_len, required_len
             )));
         }
         if buffer.readonly() {
@@ -608,9 +974,9 @@ impl Queue {
         let deadline = deadline(timeout);
         let target_addr = buffer.buf_ptr() as usize;
         py.detach(|| {
-            self.get_many_into_count_loop(
+            self.get_many_full_stride_into_count_loop(
                 target_addr,
-                self.ring.slot_size(),
+                target_stride,
                 max_messages,
                 block,
                 deadline,
@@ -632,25 +998,60 @@ impl Queue {
         if max_messages == 0 {
             return Err(value_error("max_messages must be greater than 0"));
         }
-        if payload_size > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        if payload_size > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                payload_size,
-                self.ring.slot_size()
+                payload_size, slot_size
             )));
         }
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let buffer = PyBuffer::<u8>::get(buffer)?;
+        let buffer_len = buffer.len_bytes();
+        if max_messages == 1 {
+            if buffer_len < payload_size {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, payload_size
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let deadline = deadline(timeout);
+            let target_addr = buffer.buf_ptr() as usize;
+            if use_full_slot_copy_path(payload_size, slot_size) {
+                return py
+                    .detach(|| {
+                        self.get_fixed_into_ptr_unchecked_loop(
+                            target_addr,
+                            payload_size,
+                            slot_size,
+                            block,
+                            deadline,
+                        )
+                    })
+                    .map(|_| 1)
+                    .map_err(|state| state.into_pyerr(py));
+            }
+            return py
+                .detach(|| self.get_into_ptr_loop(target_addr, payload_size, block, deadline))
+                .map(|_| 1)
+                .map_err(|state| state.into_pyerr(py));
+        }
         let required_len = payload_size
             .checked_mul(max_messages)
             .ok_or_else(|| value_error("required buffer length overflow"))?;
-        if buffer.len_bytes() < required_len {
+        if buffer_len < required_len {
             return Err(value_error(format!(
                 "buffer length {} is smaller than required {}",
-                buffer.len_bytes(),
-                required_len
+                buffer_len, required_len
             )));
         }
         if buffer.readonly() {
@@ -662,6 +1063,19 @@ impl Queue {
 
         let deadline = deadline(timeout);
         let target_addr = buffer.buf_ptr() as usize;
+        if use_full_slot_copy_path(payload_size, slot_size) {
+            return py
+                .detach(|| {
+                    self.get_many_full_stride_into_count_loop(
+                        target_addr,
+                        slot_size,
+                        max_messages,
+                        block,
+                        deadline,
+                    )
+                })
+                .map_err(|state| state.into_pyerr(py));
+        }
         py.detach(|| {
             self.get_many_into_count_loop(target_addr, payload_size, max_messages, block, deadline)
         })
@@ -681,25 +1095,55 @@ impl Queue {
         if max_messages == 0 {
             return Err(value_error("max_messages must be greater than 0"));
         }
-        if payload_size > self.ring.slot_size() {
+        let slot_size = self.ring.slot_size();
+        if payload_size > slot_size {
             return Err(value_error(format!(
                 "payload length {} exceeds slot_size {}",
-                payload_size,
-                self.ring.slot_size()
+                payload_size, slot_size
             )));
         }
+        let full_slot_records = use_full_slot_copy_path(payload_size, slot_size);
         if timeout.is_some() && !block {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let buffer = PyBuffer::<u8>::get(buffer)?;
+        let buffer_len = buffer.len_bytes();
+        if max_messages == 1 {
+            if buffer_len < payload_size {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, payload_size
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let deadline = deadline(timeout);
+            let target_addr = buffer.buf_ptr() as usize;
+            return py
+                .detach(|| {
+                    self.get_fixed_into_ptr_unchecked_loop(
+                        target_addr,
+                        payload_size,
+                        slot_size,
+                        block,
+                        deadline,
+                    )
+                })
+                .map(|_| 1)
+                .map_err(|state| state.into_pyerr(py));
+        }
         let required_len = payload_size
             .checked_mul(max_messages)
             .ok_or_else(|| value_error("required buffer length overflow"))?;
-        if buffer.len_bytes() < required_len {
+        if buffer_len < required_len {
             return Err(value_error(format!(
                 "buffer length {} is smaller than required {}",
-                buffer.len_bytes(),
-                required_len
+                buffer_len, required_len
             )));
         }
         if buffer.readonly() {
@@ -711,10 +1155,124 @@ impl Queue {
 
         let deadline = deadline(timeout);
         let target_addr = buffer.buf_ptr() as usize;
+        if full_slot_records {
+            return py
+                .detach(|| {
+                    self.get_many_fixed_full_slots_into_count_unchecked_loop(
+                        target_addr,
+                        slot_size,
+                        max_messages,
+                        block,
+                        deadline,
+                    )
+                })
+                .map_err(|state| state.into_pyerr(py));
+        }
         py.detach(|| {
             self.get_many_fixed_into_count_unchecked_loop(
                 target_addr,
                 payload_size,
+                slot_size,
+                max_messages,
+                block,
+                deadline,
+            )
+        })
+        .map_err(|state| state.into_pyerr(py))
+    }
+
+    #[pyo3(signature = (buffer, lengths, payload_size, max_messages, block = true, timeout = None))]
+    pub fn get_many_fixed_into_lengths_unchecked(
+        &self,
+        py: Python<'_>,
+        buffer: &Bound<'_, PyAny>,
+        lengths: &Bound<'_, PyAny>,
+        payload_size: usize,
+        max_messages: usize,
+        block: bool,
+        timeout: Option<f64>,
+    ) -> PyResult<usize> {
+        if max_messages == 0 {
+            return Err(value_error("max_messages must be greater than 0"));
+        }
+        let slot_size = self.ring.slot_size();
+        if payload_size > slot_size {
+            return Err(value_error(format!(
+                "payload length {} exceeds slot_size {}",
+                payload_size, slot_size
+            )));
+        }
+        if timeout.is_some() && !block {
+            return Err(value_error("timeout is invalid when block is false"));
+        }
+        let buffer = PyBuffer::<u8>::get(buffer)?;
+        let buffer_len = buffer.len_bytes();
+        if max_messages == 1 {
+            if buffer_len < payload_size {
+                return Err(value_error(format!(
+                    "buffer length {} is smaller than required {}",
+                    buffer_len, payload_size
+                )));
+            }
+            if buffer.readonly() {
+                return Err(value_error("buffer must be writable"));
+            }
+            if !buffer.is_c_contiguous() {
+                return Err(value_error("buffer must be C-contiguous"));
+            }
+
+            let length_record_size = size_of::<u64>();
+            let lengths = WritableLengthBuffer::get(lengths, length_record_size)?;
+
+            let target_addr = buffer.buf_ptr() as usize;
+            let lengths_addr = lengths.buf_addr();
+            let deadline = deadline(timeout);
+            let length = py
+                .detach(|| {
+                    self.get_fixed_into_ptr_unchecked_loop(
+                        target_addr,
+                        payload_size,
+                        slot_size,
+                        block,
+                        deadline,
+                    )
+                })
+                .map_err(|state| state.into_pyerr(py))?;
+            unsafe {
+                std::ptr::write_unaligned(lengths_addr as *mut u64, length as u64);
+            }
+            return Ok(1);
+        }
+        let required_len = payload_size
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required buffer length overflow"))?;
+        if buffer_len < required_len {
+            return Err(value_error(format!(
+                "buffer length {} is smaller than required {}",
+                buffer_len, required_len
+            )));
+        }
+        if buffer.readonly() {
+            return Err(value_error("buffer must be writable"));
+        }
+        if !buffer.is_c_contiguous() {
+            return Err(value_error("buffer must be C-contiguous"));
+        }
+
+        let required_lengths_len = size_of::<u64>()
+            .checked_mul(max_messages)
+            .ok_or_else(|| value_error("required lengths buffer length overflow"))?;
+        let lengths = WritableLengthBuffer::get(lengths, required_lengths_len)?;
+
+        let target_addr = buffer.buf_ptr() as usize;
+        let lengths_addr = lengths.buf_addr();
+        let deadline = deadline(timeout);
+        py.detach(|| {
+            self.get_many_fixed_into_lengths_unchecked_loop(
+                target_addr,
+                lengths_addr,
+                payload_size,
+                slot_size,
                 max_messages,
                 block,
                 deadline,
@@ -732,11 +1290,12 @@ impl Queue {
         timeout: Option<f64>,
     ) -> PyResult<usize> {
         let buffer = PyBuffer::<u8>::get(buffer)?;
-        if buffer.len_bytes() < self.ring.slot_size() {
+        let buffer_len = buffer.len_bytes();
+        let target_stride = self.ring.slot_size();
+        if buffer_len < target_stride {
             return Err(value_error(format!(
                 "buffer length {} is smaller than slot_size {}",
-                buffer.len_bytes(),
-                self.ring.slot_size()
+                buffer_len, target_stride
             )));
         }
         if buffer.readonly() {
@@ -749,34 +1308,9 @@ impl Queue {
             return Err(value_error("timeout is invalid when block is false"));
         }
         let deadline = deadline(timeout);
-        if self.ring.capacity() == 1 {
-            let data = py
-                .detach(|| self.get_loop(block, deadline))
-                .map_err(|state| state.into_pyerr(py))?;
-            if !data.is_empty() {
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        data.as_ptr(),
-                        buffer.buf_ptr() as *mut u8,
-                        data.len(),
-                    );
-                }
-            }
-            return Ok(data.len());
-        }
-
-        let claim = py
-            .detach(|| self.get_claim_loop(block, deadline))
-            .map_err(|state| state.into_pyerr(py))?;
-        let data = claim.as_slice();
-        let len = data.len();
-        if len > 0 {
-            unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), buffer.buf_ptr() as *mut u8, len);
-            }
-        }
-        drop(claim);
-        Ok(len)
+        let target_addr = buffer.buf_ptr() as usize;
+        py.detach(|| self.get_into_ptr_loop(target_addr, target_stride, block, deadline))
+            .map_err(|state| state.into_pyerr(py))
     }
 
     pub fn qsize(&self) -> usize {
@@ -797,15 +1331,97 @@ impl Queue {
 }
 
 impl Queue {
-    fn put_loop(
+    fn get_into_ptr_loop(
         &self,
-        data: &[u8],
+        target_addr: usize,
+        target_stride: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut iteration: u32 = 0;
+        let target = target_addr as *mut u8;
+        loop {
+            match unsafe { self.ring.try_get_into_ptr(target, target_stride) } {
+                TryGetInto::Loaded(len) => return Ok(len),
+                TryGetInto::PayloadTooLarge(len) => {
+                    return Err(QueueState::PayloadTooLarge {
+                        len,
+                        payload_size: target_stride,
+                    });
+                }
+                TryGetInto::Closed => return Err(QueueState::Closed),
+                TryGetInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetInto::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn get_fixed_into_ptr_unchecked_loop(
+        &self,
+        target_addr: usize,
+        payload_size: usize,
+        slot_size: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut iteration: u32 = 0;
+        let target = target_addr as *mut u8;
+        if payload_size == slot_size {
+            loop {
+                match unsafe { self.ring.try_get_fixed_into_ptr(target) } {
+                    TryGetFixedInto::Loaded(len) => return Ok(len),
+                    TryGetFixedInto::Closed => return Err(QueueState::Closed),
+                    TryGetFixedInto::Empty if !block => return Err(QueueState::Empty),
+                    TryGetFixedInto::Empty => {
+                        if deadline.is_some_and(|time| Instant::now() >= time) {
+                            return Err(QueueState::Empty);
+                        }
+                        wait_once(iteration);
+                        iteration = iteration.saturating_add(1);
+                    }
+                }
+            }
+        }
+        loop {
+            match unsafe {
+                self.ring
+                    .try_get_fixed_into_ptr_unchecked(target, payload_size)
+            } {
+                TryGetFixedInto::Loaded(len) => return Ok(len),
+                TryGetFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetFixedInto::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+    }
+
+    fn put_from_ptr_loop(
+        &self,
+        source_addr: usize,
+        payload_size: usize,
+        slot_size: usize,
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<(), QueueState> {
         let mut iteration = 0;
+        if payload_size == slot_size {
+            return self.put_full_slot_from_ptr_loop(source_addr, block, deadline);
+        }
+        let source = source_addr as *const u8;
         loop {
-            match self.ring.try_put(data) {
+            match unsafe { self.ring.try_put_from_ptr(source, payload_size) } {
                 TryPut::Stored => return Ok(()),
                 TryPut::Closed => return Err(QueueState::Closed),
                 TryPut::Full if !block => return Err(QueueState::Full),
@@ -820,18 +1436,20 @@ impl Queue {
         }
     }
 
-    fn put_claim_loop(
+    fn put_full_slot_from_ptr_loop(
         &self,
+        source_addr: usize,
         block: bool,
         deadline: Option<Instant>,
-    ) -> Result<ClaimedSlot<'_>, QueueState> {
+    ) -> Result<(), QueueState> {
         let mut iteration = 0;
+        let source = source_addr as *const u8;
         loop {
-            match self.ring.try_claim_put() {
-                TryPutClaim::Claimed(claim) => return Ok(claim),
-                TryPutClaim::Closed => return Err(QueueState::Closed),
-                TryPutClaim::Full if !block => return Err(QueueState::Full),
-                TryPutClaim::Full => {
+            match unsafe { self.ring.try_put_full_slot_from_ptr(source) } {
+                TryPut::Stored => return Ok(()),
+                TryPut::Closed => return Err(QueueState::Closed),
+                TryPut::Full if !block => return Err(QueueState::Full),
+                TryPut::Full => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Full);
                     }
@@ -846,23 +1464,41 @@ impl Queue {
         &self,
         source_addr: usize,
         payload_size: usize,
+        slot_size: usize,
         max_messages: usize,
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut written = 0;
+        let full_slot_records = use_full_slot_copy_path(payload_size, slot_size);
+        if full_slot_records {
+            return self.put_many_full_slots_from_loop(
+                source_addr,
+                slot_size,
+                max_messages,
+                block,
+                deadline,
+            );
+        }
+
+        let mut source = source_addr as *const u8;
         let mut iteration: u32 = 0;
-        while written < max_messages {
-            let remaining = max_messages - written;
-            let request = producer_request_size(remaining, block, self.producer_claim_limit);
-            let source = (source_addr + written * payload_size) as *const u8;
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
             match unsafe {
                 self.ring
-                    .try_put_many_from_ptr(source, payload_size, request)
+                    .try_put_many_from_ptr_nonempty(source, payload_size, request)
             } {
-                TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
-                    written += count;
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
+                    source = unsafe { source.add(count * payload_size) };
                     iteration = 0;
                 }
                 TryPutMany::Closed => return Err(QueueState::Closed),
@@ -876,7 +1512,50 @@ impl Queue {
                 }
             }
         }
-        Ok(written)
+        Ok(max_messages)
+    }
+
+    fn put_many_full_slots_from_loop(
+        &self,
+        source_addr: usize,
+        slot_size: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut source = source_addr as *const u8;
+        let mut iteration: u32 = 0;
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
+            match unsafe {
+                self.ring
+                    .try_put_many_full_slots_from_ptr_nonempty(source, request)
+            } {
+                TryPutMany::Stored(count) => {
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
+                    source = unsafe { source.add(count * slot_size) };
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(max_messages)
     }
 
     fn put_many_payloads_loop(
@@ -886,17 +1565,25 @@ impl Queue {
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut written = 0;
+        let mut payloads = payloads_addr as *const SharedBatchPayload;
         let mut iteration: u32 = 0;
-        while written < max_messages {
-            let remaining = max_messages - written;
-            let request = producer_request_size(remaining, block, self.producer_claim_limit);
-            let payloads = (payloads_addr + written * size_of::<SharedBatchPayload>())
-                as *const SharedBatchPayload;
-            match unsafe { self.ring.try_put_many_from_payloads(payloads, request) } {
-                TryPutMany::Stored(0) => return Ok(written),
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
+            match unsafe {
+                self.ring
+                    .try_put_many_from_payloads_nonempty(payloads, request)
+            } {
                 TryPutMany::Stored(count) => {
-                    written += count;
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
+                    payloads = unsafe { payloads.add(count) };
                     iteration = 0;
                 }
                 TryPutMany::Closed => return Err(QueueState::Closed),
@@ -910,30 +1597,88 @@ impl Queue {
                 }
             }
         }
-        Ok(written)
+        Ok(max_messages)
+    }
+
+    fn put_many_full_slot_ptrs_loop(
+        &self,
+        source_ptrs_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut source_ptrs = source_ptrs_addr as *const usize;
+        let mut iteration: u32 = 0;
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
+            match unsafe {
+                self.ring
+                    .try_put_many_full_slots_from_ptr_array_nonempty(source_ptrs, request)
+            } {
+                TryPutMany::Stored(count) => {
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
+                    source_ptrs = unsafe { source_ptrs.add(count) };
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Full);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(max_messages)
     }
 
     fn put_many_repeated_loop(
         &self,
         source_addr: usize,
         payload_size: usize,
+        slot_size: usize,
         max_messages: usize,
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut written = 0;
+        let full_slot_records = use_full_slot_copy_path(payload_size, slot_size);
+        if full_slot_records {
+            return self.put_many_repeated_full_slots_loop(
+                source_addr,
+                max_messages,
+                block,
+                deadline,
+            );
+        }
+
         let mut iteration: u32 = 0;
         let source = source_addr as *const u8;
-        while written < max_messages {
-            let remaining = max_messages - written;
-            let request = producer_request_size(remaining, block, self.producer_claim_limit);
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
             match unsafe {
                 self.ring
-                    .try_put_many_repeated_from_ptr(source, payload_size, request)
+                    .try_put_many_repeated_from_ptr_nonempty(source, payload_size, request)
             } {
-                TryPutMany::Stored(0) => return Ok(written),
                 TryPutMany::Stored(count) => {
-                    written += count;
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
                     iteration = 0;
                 }
                 TryPutMany::Closed => return Err(QueueState::Closed),
@@ -947,66 +1692,86 @@ impl Queue {
                 }
             }
         }
-        Ok(written)
+        Ok(max_messages)
     }
 
-    fn get_loop(&self, block: bool, deadline: Option<Instant>) -> Result<Vec<u8>, QueueState> {
-        let mut iteration = 0;
-        loop {
-            match self.ring.try_get() {
-                TryGet::Loaded(data) => return Ok(data),
-                TryGet::Closed => return Err(QueueState::Closed),
-                TryGet::Empty if !block => return Err(QueueState::Empty),
-                TryGet::Empty => {
+    fn put_many_repeated_full_slots_loop(
+        &self,
+        source_addr: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut iteration: u32 = 0;
+        let source = source_addr as *const u8;
+        let producer_claim_limit = self.producer_claim_limit;
+        let producer_request_limit = if block {
+            producer_claim_limit
+        } else {
+            usize::MAX
+        };
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            let request = producer_request_size(remaining, producer_request_limit);
+            match unsafe {
+                self.ring
+                    .try_put_many_repeated_full_slots_from_ptr_nonempty(source, request)
+            } {
+                TryPutMany::Stored(count) => {
+                    debug_assert_ne!(count, 0);
+                    remaining -= count;
+                    iteration = 0;
+                }
+                TryPutMany::Closed => return Err(QueueState::Closed),
+                TryPutMany::Full if !block => return Err(QueueState::Full),
+                TryPutMany::Full => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
-                        return Err(QueueState::Empty);
+                        return Err(QueueState::Full);
                     }
                     wait_once(iteration);
                     iteration = iteration.saturating_add(1);
                 }
             }
         }
+        Ok(max_messages)
     }
 
     fn get_many_into_lengths_loop(
         &self,
         target_addr: usize,
         lengths_addr: usize,
+        target_stride: usize,
         max_messages: usize,
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut count = 0;
+        let mut target = target_addr as *mut u8;
+        let mut lengths = lengths_addr as *mut usize;
         let mut iteration: u32 = 0;
-        let target_stride = self.ring.slot_size();
-        while count < max_messages {
-            let target = (target_addr + count * target_stride) as *mut u8;
-            let lengths = (lengths_addr + count * size_of::<usize>()) as *mut usize;
+        let mut remaining = max_messages;
+        while remaining > 0 {
             match unsafe {
-                self.ring.try_get_many_into_ptr_with_lengths(
-                    target,
-                    target_stride,
-                    lengths,
-                    max_messages - count,
-                )
+                self.ring
+                    .try_get_many_full_stride_into_ptr_with_lengths_nonempty(
+                        target, lengths, remaining,
+                    )
             } {
-                TryGetMany::Loaded(0) => return Ok(count),
-                TryGetMany::Loaded(loaded) => {
-                    count += loaded;
+                TryGetManyFixedInto::Loaded(loaded) => {
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * target_stride) };
+                    lengths = unsafe { lengths.add(loaded) };
                     iteration = 0;
                 }
-                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
-                TryGetMany::PayloadTooLarge(len) => {
-                    return Err(QueueState::PayloadTooLarge {
-                        len,
-                        payload_size: target_stride,
-                    });
+                TryGetManyFixedInto::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
                 }
-                TryGetMany::Closed if count > 0 => return Ok(count),
-                TryGetMany::Closed => return Err(QueueState::Closed),
-                TryGetMany::Empty if count > 0 => return Ok(count),
-                TryGetMany::Empty if !block => return Err(QueueState::Empty),
-                TryGetMany::Empty => {
+                TryGetManyFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedInto::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedInto::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }
@@ -1015,7 +1780,96 @@ impl Queue {
                 }
             }
         }
-        Ok(count)
+        Ok(max_messages)
+    }
+
+    fn get_many_into_u64_lengths_loop(
+        &self,
+        target_addr: usize,
+        lengths_addr: usize,
+        target_stride: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut target = target_addr as *mut u8;
+        let mut lengths = lengths_addr as *mut u64;
+        let mut iteration: u32 = 0;
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            match unsafe {
+                self.ring
+                    .try_get_many_full_stride_into_ptr_with_u64_lengths_nonempty(
+                        target, lengths, remaining,
+                    )
+            } {
+                TryGetManyFixedInto::Loaded(loaded) => {
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * target_stride) };
+                    lengths = unsafe { lengths.add(loaded) };
+                    iteration = 0;
+                }
+                TryGetManyFixedInto::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedInto::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedInto::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(max_messages)
+    }
+
+    fn get_many_full_stride_into_count_loop(
+        &self,
+        target_addr: usize,
+        target_stride: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut target = target_addr as *mut u8;
+        let mut iteration: u32 = 0;
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            match unsafe {
+                self.ring
+                    .try_get_many_full_stride_into_ptr_nonempty(target, remaining)
+            } {
+                TryGetManyFixedInto::Loaded(loaded) => {
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * target_stride) };
+                    iteration = 0;
+                }
+                TryGetManyFixedInto::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedInto::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedInto::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(max_messages)
     }
 
     fn get_many_into_count_loop(
@@ -1026,29 +1880,36 @@ impl Queue {
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut count = 0;
+        let mut target = target_addr as *mut u8;
         let mut iteration: u32 = 0;
-        while count < max_messages {
-            let target = (target_addr + count * target_stride) as *mut u8;
+        let mut remaining = max_messages;
+        while remaining > 0 {
             match unsafe {
                 self.ring
-                    .try_get_many_into_ptr(target, target_stride, max_messages - count)
+                    .try_get_many_into_ptr_nonempty(target, target_stride, remaining)
             } {
-                TryGetMany::Loaded(0) => return Ok(count),
                 TryGetMany::Loaded(loaded) => {
-                    count += loaded;
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * target_stride) };
                     iteration = 0;
                 }
-                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
+                TryGetMany::PayloadTooLarge(_) if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
                 TryGetMany::PayloadTooLarge(len) => {
                     return Err(QueueState::PayloadTooLarge {
                         len,
                         payload_size: target_stride,
                     });
                 }
-                TryGetMany::Closed if count > 0 => return Ok(count),
+                TryGetMany::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
                 TryGetMany::Closed => return Err(QueueState::Closed),
-                TryGetMany::Empty if count > 0 => return Ok(count),
+                TryGetMany::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
                 TryGetMany::Empty if !block => return Err(QueueState::Empty),
                 TryGetMany::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
@@ -1059,42 +1920,55 @@ impl Queue {
                 }
             }
         }
-        Ok(count)
+        Ok(max_messages)
     }
 
     fn get_many_fixed_into_count_unchecked_loop(
         &self,
         target_addr: usize,
         payload_size: usize,
+        slot_size: usize,
         max_messages: usize,
         block: bool,
         deadline: Option<Instant>,
     ) -> Result<usize, QueueState> {
-        let mut count = 0;
+        let full_slot_records = use_full_slot_copy_path(payload_size, slot_size);
+        if full_slot_records {
+            return self.get_many_fixed_full_slots_into_count_unchecked_loop(
+                target_addr,
+                slot_size,
+                max_messages,
+                block,
+                deadline,
+            );
+        }
+
+        let mut target = target_addr as *mut u8;
         let mut iteration: u32 = 0;
-        while count < max_messages {
-            let target = (target_addr + count * payload_size) as *mut u8;
+        let mut remaining = max_messages;
+        while remaining > 0 {
             match unsafe {
-                self.ring.try_get_many_fixed_into_ptr_unchecked(
+                self.ring.try_get_many_fixed_into_ptr_unchecked_nonempty(
                     target,
                     payload_size,
-                    max_messages - count,
+                    remaining,
                 )
             } {
-                TryGetMany::Loaded(0) => return Ok(count),
-                TryGetMany::Loaded(loaded) => {
-                    count += loaded;
+                TryGetManyFixedInto::Loaded(loaded) => {
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * payload_size) };
                     iteration = 0;
                 }
-                TryGetMany::PayloadTooLarge(_) if count > 0 => return Ok(count),
-                TryGetMany::PayloadTooLarge(len) => {
-                    return Err(QueueState::PayloadTooLarge { len, payload_size });
+                TryGetManyFixedInto::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
                 }
-                TryGetMany::Closed if count > 0 => return Ok(count),
-                TryGetMany::Closed => return Err(QueueState::Closed),
-                TryGetMany::Empty if count > 0 => return Ok(count),
-                TryGetMany::Empty if !block => return Err(QueueState::Empty),
-                TryGetMany::Empty => {
+                TryGetManyFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedInto::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedInto::Empty => {
                     if deadline.is_some_and(|time| Instant::now() >= time) {
                         return Err(QueueState::Empty);
                     }
@@ -1103,7 +1977,73 @@ impl Queue {
                 }
             }
         }
-        Ok(count)
+        Ok(max_messages)
+    }
+
+    fn get_many_fixed_full_slots_into_count_unchecked_loop(
+        &self,
+        target_addr: usize,
+        slot_size: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let mut target = target_addr as *mut u8;
+        let mut iteration: u32 = 0;
+        let mut remaining = max_messages;
+        while remaining > 0 {
+            match unsafe {
+                self.ring
+                    .try_get_many_full_slots_into_ptr_nonempty(target, remaining)
+            } {
+                TryGetManyFixedInto::Loaded(loaded) => {
+                    debug_assert_ne!(loaded, 0);
+                    remaining -= loaded;
+                    target = unsafe { target.add(loaded * slot_size) };
+                    iteration = 0;
+                }
+                TryGetManyFixedInto::Closed if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Closed => return Err(QueueState::Closed),
+                TryGetManyFixedInto::Empty if remaining < max_messages => {
+                    return Ok(max_messages - remaining);
+                }
+                TryGetManyFixedInto::Empty if !block => return Err(QueueState::Empty),
+                TryGetManyFixedInto::Empty => {
+                    if deadline.is_some_and(|time| Instant::now() >= time) {
+                        return Err(QueueState::Empty);
+                    }
+                    wait_once(iteration);
+                    iteration = iteration.saturating_add(1);
+                }
+            }
+        }
+        Ok(max_messages)
+    }
+
+    fn get_many_fixed_into_lengths_unchecked_loop(
+        &self,
+        target_addr: usize,
+        lengths_addr: usize,
+        payload_size: usize,
+        slot_size: usize,
+        max_messages: usize,
+        block: bool,
+        deadline: Option<Instant>,
+    ) -> Result<usize, QueueState> {
+        let copied = self.get_many_fixed_into_count_unchecked_loop(
+            target_addr,
+            payload_size,
+            slot_size,
+            max_messages,
+            block,
+            deadline,
+        )?;
+        unsafe {
+            fill_repeated_u64_lengths(lengths_addr, payload_size, copied);
+        }
+        Ok(copied)
     }
 
     fn get_claim_loop(
@@ -1136,7 +2076,7 @@ impl Queue {
     ) -> Result<ClaimedMessages<'_>, QueueState> {
         let mut iteration = 0;
         loop {
-            match self.ring.try_get_many_claim(max_messages) {
+            match self.ring.try_get_many_claim_nonempty(max_messages) {
                 TryGetManyClaim::Loaded(data) => return Ok(data),
                 TryGetManyClaim::Closed => return Err(QueueState::Closed),
                 TryGetManyClaim::Empty if !block => return Err(QueueState::Empty),

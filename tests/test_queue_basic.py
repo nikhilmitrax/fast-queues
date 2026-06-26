@@ -1,3 +1,4 @@
+import array
 import queue as std_queue
 import unittest
 
@@ -70,6 +71,44 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:4], b"ccc\x00")
         q.close()
 
+    def test_get_many_into_lengths_writes_lengths_into_reusable_buffer(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put_many([b"a", b"bb", b"ccc"])
+        buffer = bytearray(8)
+        lengths = array.array("Q", [999, 999])
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(lengths.tolist(), [1, 2])
+        self.assertEqual(buffer[:4], b"a\x00\x00\x00")
+        self.assertEqual(buffer[4:8], b"bb\x00\x00")
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(lengths.tolist(), [3, 2])
+        self.assertEqual(buffer[:4], b"ccc\x00")
+        q.close()
+
+    def test_get_many_into_lengths_rejects_small_lengths_buffer_without_consuming(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put(b"abc")
+        with self.assertRaisesRegex(
+            ValueError,
+            "lengths buffer length 8 is smaller than required 16",
+        ):
+            q.get_many_into_lengths(bytearray(8), array.array("Q", [0]), 2)
+        self.assertEqual(q.get(), b"abc")
+        q.close()
+
+    def test_get_many_into_lengths_accepts_offset_uint64_memoryview(self) -> None:
+        q = Queue(capacity=4, slot_size=4)
+        q.put_many([b"a", b"bb"])
+        buffer = bytearray(8)
+        raw_lengths = bytearray(17)
+        lengths = memoryview(raw_lengths)[1:17].cast("Q")
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(lengths.tolist(), [1, 2])
+        q.close()
+
     def test_get_many_into_count_returns_only_message_count(self) -> None:
         q = Queue(capacity=4, slot_size=4)
         q.put_many([b"aaaa", b"bbbb", b"cccc"])
@@ -115,6 +154,21 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_get_many_fixed_into_lengths_unchecked_writes_fixed_lengths(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
     def test_get_many_fixed_into_count_unchecked_rejects_invalid_inputs(self) -> None:
         q = Queue(capacity=4, slot_size=8)
         with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
@@ -123,6 +177,25 @@ class QueueBasicTests(unittest.TestCase):
             q.get_many_fixed_into_count_unchecked(bytearray(9), 9, 1)
         with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 2, 2)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(), array.array("Q", [0]), 2, 0
+            )
+        with self.assertRaisesRegex(ValueError, "payload length 9 exceeds slot_size 8"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(9), array.array("Q", [0]), 9, 1
+            )
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(3), array.array("Q", [0, 0]), 2, 2
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "lengths buffer length 8 is smaller than required 16",
+        ):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(4), array.array("Q", [0]), 2, 2
+            )
         q.close()
 
     def test_get_many_into_rejects_small_buffer_without_consuming_message(self) -> None:
@@ -159,6 +232,12 @@ class QueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(3), [b"dd", b"ee", b"ff"])
         q.close()
 
+    def test_put_many_from_bytes_round_trips_fixed_size_messages(self) -> None:
+        q = Queue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from_bytes(b"aabbcc", 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
+        q.close()
+
     def test_put_many_from_rejects_invalid_inputs_without_writing(self) -> None:
         q = Queue(capacity=4, slot_size=4)
         with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
@@ -167,6 +246,12 @@ class QueueBasicTests(unittest.TestCase):
             q.put_many_from(bytearray(b"abcde"), 5, 1)
         with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
             q.put_many_from(bytearray(b"abc"), 2, 2)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from_bytes(b"abcd", 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
+            q.put_many_from_bytes(b"abcde", 5, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from_bytes(b"abc", 2, 2)
         with self.assertRaises(std_queue.Empty):
             q.get(block=False)
         q.close()
@@ -365,12 +450,26 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
         q.close()
 
+    def test_put_from_round_trips_reusable_buffer(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        payload = bytearray(b"abcd")
+        q.put_from(payload)
+        payload[:] = b"wxyz"
+        self.assertEqual(q.get(), b"abcd")
+        q.close()
+
     def test_put_many_from_packed_buffer_round_trips_fixed_size_messages(self) -> None:
         q = SpscQueue(capacity=4, slot_size=8)
         self.assertEqual(q.put_many_from(bytearray(b"aabbcc"), 2, 3), 3)
         self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
         self.assertEqual(q.put_many_from(b"ddeeff", 2, 3), 3)
         self.assertEqual(q.get_many(3), [b"dd", b"ee", b"ff"])
+        q.close()
+
+    def test_put_many_from_bytes_round_trips_fixed_size_messages(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from_bytes(b"aabbcc", 2, 3), 3)
+        self.assertEqual(q.get_many(3), [b"aa", b"bb", b"cc"])
         q.close()
 
     def test_put_many_from_rejects_invalid_inputs_without_writing(self) -> None:
@@ -381,6 +480,12 @@ class SpscQueueBasicTests(unittest.TestCase):
             q.put_many_from(bytearray(b"abcde"), 5, 1)
         with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
             q.put_many_from(bytearray(b"abc"), 2, 2)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.put_many_from_bytes(b"abcd", 2, 0)
+        with self.assertRaisesRegex(ValueError, "payload length 5 exceeds slot_size 4"):
+            q.put_many_from_bytes(b"abcde", 5, 1)
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.put_many_from_bytes(b"abc", 2, 2)
         with self.assertRaises(std_queue.Empty):
             q.get(block=False)
         q.close()
@@ -398,6 +503,33 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:4], b"ccc\x00")
         q.close()
 
+    def test_get_many_into_lengths_writes_lengths_into_reusable_buffer(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=4)
+        q.put_many([b"a", b"bb", b"ccc"])
+        buffer = bytearray(8)
+        lengths = array.array("Q", [999, 999])
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(lengths.tolist(), [1, 2])
+        self.assertEqual(buffer[:4], b"a\x00\x00\x00")
+        self.assertEqual(buffer[4:8], b"bb\x00\x00")
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(lengths.tolist(), [3, 2])
+        self.assertEqual(buffer[:4], b"ccc\x00")
+        q.close()
+
+    def test_get_many_into_lengths_accepts_offset_uint64_memoryview(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=4)
+        q.put_many([b"a", b"bb"])
+        buffer = bytearray(8)
+        raw_lengths = bytearray(17)
+        lengths = memoryview(raw_lengths)[1:17].cast("Q")
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(lengths.tolist(), [1, 2])
+        q.close()
+
     def test_get_many_into_count_returns_only_message_count(self) -> None:
         q = SpscQueue(capacity=4, slot_size=4)
         q.put_many([b"aaaa", b"bbbb", b"cccc"])
@@ -409,6 +541,15 @@ class SpscQueueBasicTests(unittest.TestCase):
         count = q.get_many_into_count(buffer, 2)
         self.assertEqual(count, 1)
         self.assertEqual(buffer[:4], b"cccc")
+        q.close()
+
+    def test_get_into_copies_payload_into_reusable_bytearray(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        q.put(b"abc")
+        buffer = bytearray(8)
+        length = q.get_into(buffer)
+        self.assertEqual(length, 3)
+        self.assertEqual(buffer[:length], b"abc")
         q.close()
 
     def test_get_many_into_packed_count_copies_messages_contiguously(self) -> None:
@@ -443,6 +584,21 @@ class SpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_get_many_fixed_into_lengths_unchecked_writes_fixed_lengths(self) -> None:
+        q = SpscQueue(capacity=4, slot_size=8)
+        self.assertEqual(q.put_many_from(b"aabbcc", 2, 3), 3)
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
     def test_get_many_fixed_into_count_unchecked_rejects_invalid_inputs(self) -> None:
         q = SpscQueue(capacity=4, slot_size=8)
         with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
@@ -451,6 +607,25 @@ class SpscQueueBasicTests(unittest.TestCase):
             q.get_many_fixed_into_count_unchecked(bytearray(9), 9, 1)
         with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 2, 2)
+        with self.assertRaisesRegex(ValueError, "max_messages must be greater than 0"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(), array.array("Q", [0]), 2, 0
+            )
+        with self.assertRaisesRegex(ValueError, "payload length 9 exceeds slot_size 8"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(9), array.array("Q", [0]), 9, 1
+            )
+        with self.assertRaisesRegex(ValueError, "buffer length 3 is smaller than required 4"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(3), array.array("Q", [0, 0]), 2, 2
+            )
+        with self.assertRaisesRegex(
+            ValueError,
+            "lengths buffer length 8 is smaller than required 16",
+        ):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(4), array.array("Q", [0]), 2, 2
+            )
         q.close()
 
     def test_batch_operations_reject_invalid_inputs_without_consuming(self) -> None:
@@ -468,6 +643,13 @@ class SpscQueueBasicTests(unittest.TestCase):
         q.put(b"abc")
         with self.assertRaisesRegex(ValueError, "buffer length 7 is smaller than required 8"):
             q.get_many_into(bytearray(7), 2)
+        self.assertEqual(q.get(), b"abc")
+        q.put(b"abc")
+        with self.assertRaisesRegex(
+            ValueError,
+            "lengths buffer length 8 is smaller than required 16",
+        ):
+            q.get_many_into_lengths(bytearray(8), array.array("Q", [0]), 2)
         self.assertEqual(q.get(), b"abc")
         q.close()
 
@@ -556,6 +738,14 @@ class FixedQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
         q.close()
 
+    def test_put_from_round_trips_reusable_fixed_record_buffer(self) -> None:
+        q = FixedQueue(capacity=4, record_size=4)
+        payload = bytearray(b"abcd")
+        q.put_from(payload)
+        payload[:] = b"wxyz"
+        self.assertEqual(q.get(), b"abcd")
+        q.close()
+
     def test_put_many_repeated_fixed_prefix_then_mixed_round_trips(self) -> None:
         q = FixedQueue(capacity=4, record_size=2)
         payload = b"xy"
@@ -575,6 +765,49 @@ class FixedQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_get_many_into_lengths_writes_fixed_lengths(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        q.put_many([b"aa", b"bb", b"cc"])
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
+    def test_get_many_fixed_into_lengths_unchecked_writes_fixed_lengths(self) -> None:
+        q = FixedQueue(capacity=4, record_size=2)
+        q.put_many_from_bytes(b"aabbcc", 3)
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
+    def test_get_into_copies_fixed_record_into_reusable_bytearray(self) -> None:
+        q = FixedQueue(capacity=4, record_size=4)
+        q.put(b"abcd")
+        buffer = bytearray(4)
+        length = q.get_into(buffer)
+        self.assertEqual(length, 4)
+        self.assertEqual(buffer, b"abcd")
+        q.close()
+
     def test_put_many_from_bytes_round_trips_fixed_records(self) -> None:
         q = FixedQueue(capacity=4, record_size=2)
         self.assertEqual(q.put_many_from_bytes(b"aabbcc", 3), 3)
@@ -585,6 +818,8 @@ class FixedQueueBasicTests(unittest.TestCase):
         q = FixedQueue(capacity=4, record_size=4)
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.put_from(bytearray(b"abc"))
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put_many_from(b"abc", 3, 1)
         with self.assertRaisesRegex(ValueError, "count must be greater than 0"):
@@ -598,6 +833,13 @@ class FixedQueueBasicTests(unittest.TestCase):
         q.put(b"wxyz")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 3, 1)
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(3),
+                array.array("Q", [0]),
+                3,
+                1,
+            )
         self.assertEqual(q.get(), b"wxyz")
         q.close()
 
@@ -661,6 +903,14 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(q.get_many(3), [b"xy", b"xy", b"xy"])
         q.close()
 
+    def test_put_from_round_trips_reusable_fixed_record_buffer(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=4)
+        payload = bytearray(b"abcd")
+        q.put_from(payload)
+        payload[:] = b"wxyz"
+        self.assertEqual(q.get(), b"abcd")
+        q.close()
+
     def test_put_many_repeated_fixed_prefix_then_mixed_round_trips(self) -> None:
         q = FixedSpscQueue(capacity=4, record_size=2)
         payload = b"xy"
@@ -680,6 +930,49 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         self.assertEqual(buffer[:2], b"cc")
         q.close()
 
+    def test_get_many_into_lengths_writes_fixed_lengths(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=2)
+        q.put_many([b"aa", b"bb", b"cc"])
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_into_lengths(buffer, lengths, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
+    def test_get_many_fixed_into_lengths_unchecked_writes_fixed_lengths(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=2)
+        q.put_many_from_bytes(b"aabbcc", 3)
+        buffer = bytearray(4)
+        lengths = array.array("Q", [0, 0])
+
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+
+        self.assertEqual(count, 2)
+        self.assertEqual(buffer, b"aabb")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        count = q.get_many_fixed_into_lengths_unchecked(buffer, lengths, 2, 2)
+        self.assertEqual(count, 1)
+        self.assertEqual(buffer[:2], b"cc")
+        self.assertEqual(lengths.tolist(), [2, 2])
+        q.close()
+
+    def test_get_into_copies_fixed_record_into_reusable_bytearray(self) -> None:
+        q = FixedSpscQueue(capacity=4, record_size=4)
+        q.put(b"abcd")
+        buffer = bytearray(4)
+        length = q.get_into(buffer)
+        self.assertEqual(length, 4)
+        self.assertEqual(buffer, b"abcd")
+        q.close()
+
     def test_put_many_from_bytes_round_trips_fixed_records(self) -> None:
         q = FixedSpscQueue(capacity=4, record_size=2)
         self.assertEqual(q.put_many_from_bytes(b"aabbcc", 3), 3)
@@ -690,6 +983,8 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         q = FixedSpscQueue(capacity=4, record_size=4)
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put(b"abc")
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.put_from(bytearray(b"abc"))
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.put_many_from(b"abc", 3, 1)
         with self.assertRaisesRegex(ValueError, "count must be greater than 0"):
@@ -703,6 +998,13 @@ class FixedSpscQueueBasicTests(unittest.TestCase):
         q.put(b"wxyz")
         with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
             q.get_many_fixed_into_count_unchecked(bytearray(3), 3, 1)
+        with self.assertRaisesRegex(ValueError, "payload length 3 must equal record_size 4"):
+            q.get_many_fixed_into_lengths_unchecked(
+                bytearray(3),
+                array.array("Q", [0]),
+                3,
+                1,
+            )
         self.assertEqual(q.get(), b"wxyz")
         q.close()
 
