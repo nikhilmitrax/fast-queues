@@ -2,6 +2,99 @@
 
 Rust-backed multiprocessing primitives for local Python processes.
 
+This is an alpha queue-core release for raw bytes and buffer-protocol data. It
+is not yet a drop-in replacement for `multiprocessing`: it does not serialize
+arbitrary Python objects or manage worker processes. The current wheel target is
+macOS 11 or newer with CPython 3.11 or newer.
+
+## Install
+
+Build and install from a source checkout:
+
+```bash
+python3 -m pip install .
+```
+
+An installed package contains the native extension and has no runtime Python
+dependencies.
+
+## Quick Start
+
+Use `Queue` for variable-length byte messages shared by any number of producers
+and consumers:
+
+```python
+from fast_multiprocessing import Queue
+
+queue = Queue(capacity=4096, slot_size=4096)
+queue.put(b"hello")
+assert queue.get() == b"hello"
+queue.close()
+```
+
+Queues are pickleable and can be passed to `multiprocessing` processes created
+with the `spawn` context:
+
+```python
+import multiprocessing as mp
+
+from fast_multiprocessing import Queue
+
+
+def produce(queue: Queue) -> None:
+    queue.put(b"from child")
+
+
+if __name__ == "__main__":
+    context = mp.get_context("spawn")
+    queue = Queue(capacity=1024, slot_size=256)
+    child = context.Process(target=produce, args=(queue,))
+    child.start()
+    assert queue.get(timeout=5.0) == b"from child"
+    child.join()
+    queue.close()
+```
+
+For the highest throughput, use fixed-size records, one producer, one consumer,
+and packed batches. The best local 64-byte configuration measured about 1.11
+billion messages per second:
+
+```python
+from fast_multiprocessing import FixedSpscQueue
+
+record_size = 64
+batch_size = 8192
+queue = FixedSpscQueue(capacity=16384, record_size=record_size)
+batch = b"x" * (record_size * batch_size)
+receive_buffer = bytearray(record_size * batch_size)
+
+assert queue.put_many_from_bytes(batch, batch_size) == batch_size
+assert queue.get_many_into_count(receive_buffer, batch_size) == batch_size
+queue.close()
+```
+
+## Choose a Queue
+
+| Queue | Topology | Record shape | Use when |
+| --- | --- | --- | --- |
+| `Queue` | MPMC | Variable, up to `slot_size` | You need the broadest producer/consumer support. |
+| `FixedQueue` | MPMC | Exactly `record_size` | Multiple producers or consumers use fixed records. |
+| `SpscQueue` | SPSC | Variable, up to `slot_size` | Exactly one producer and one consumer use variable records. |
+| `FixedSpscQueue` | SPSC | Exactly `record_size` | You can use the fastest specialized path. |
+
+SPSC queues require exactly one producer and one consumer; they do not enforce
+that contract at runtime. All queue types accept bytes-like producer data and
+support reusable writable receive buffers. `block=False` raises `queue.Full` or
+`queue.Empty`; blocking calls accept `timeout=` in seconds.
+
+Keep the process that created a queue, and its queue object, alive while child
+processes attach to the shared-memory name. Calling `close()` marks the shared
+queue closed for every process. `qsize()`, `empty()`, and `full()` are concurrent
+snapshots and can change immediately after they return. As with other lock-free
+shared-memory queues, an abrupt process exit while it owns an in-progress slot
+claim can prevent subsequent progress; this alpha release does not provide
+crash recovery.
+
 ## Development
 
 Install the editable package:

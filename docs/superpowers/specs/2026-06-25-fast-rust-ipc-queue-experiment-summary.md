@@ -133,7 +133,16 @@ transparent object serialization and process-management APIs remain later work.
 
 The recorded benchmark results under `benchmarks/results/` were produced from
 local release builds using ready/start gated process timing, so process startup
-is excluded from throughput windows. The final review commit should be verified
-with compile/source checks in the sandbox, and runtime shared-memory process
-benchmarks should be rerun on an unrestricted host before treating the exact
-throughput numbers as portable.
+is excluded from throughput windows.
+
+The review branch was validated on macOS on 2026-07-09 with:
+
+- `cargo fmt --check`
+- 96 Rust tests, including POSIX shared-memory ring tests
+- 389 Python tests against the release extension, including spawned-process and
+  MPMC stress tests
+- CPython 3.11-3.14 release-wheel builds, clean-environment installs, and queue
+  smoke tests
+
+The exact throughput numbers are machine-specific. Rerun the benchmark harness
+on each target host before using them for capacity planning.
