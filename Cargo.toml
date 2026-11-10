@@ -6,6 +6,17 @@ description = "Rust-backed multiprocessing primitives for low-latency local IPC"
 license = "MIT"
 readme = "README.md"
 publish = false
+include = [
+    "src/**/*.rs",
+    "python/fast_multiprocessing/*.py",
+    "python/fast_multiprocessing/*.pyi",
+    "python/fast_multiprocessing/py.typed",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/pyproject.toml",
+    "/README.md",
+    "/LICENSE",
+]
 
 [lib]
 name = "fast_multiprocessing"
@@ -18,3 +29,6 @@ pyo3 = { version = "0.27", features = ["extension-module"] }
 [profile.release]
 codegen-units = 1
 lto = "thin"
+# Keep LINKEDIT aligned on macOS with older Rust LLVM toolchains.
+# https://github.com/rust-lang/rust/issues/157750
+strip = "none"

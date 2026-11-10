@@ -3,3 +3,6 @@ target/
 __pycache__/
 *.py[cod]
 *.so
+.venv/
+.uv-cache/
+dist/

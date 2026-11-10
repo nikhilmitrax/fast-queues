@@ -4,9 +4,9 @@ build-backend = "maturin"
 
 [project]
 name = "fast-multiprocessing"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Rust-backed multiprocessing primitives for low-latency local IPC"
-requires-python = ">=3.11"
+requires-python = ">=3.11,<3.15"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
@@ -16,6 +16,11 @@ classifiers = [
   "Development Status :: 3 - Alpha",
   "Intended Audience :: Developers",
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Rust",
   "Operating System :: MacOS",
   "Topic :: System :: Distributed Computing",
@@ -26,3 +31,15 @@ classifiers = [
 python-source = "python"
 module-name = "fast_multiprocessing._rust"
 features = ["pyo3/extension-module"]
+locked = true
+include = [
+  { path = "CHANGELOG.md", format = "sdist" },
+  { path = "CONTRIBUTING.md", format = "sdist" },
+  { path = "docs/**/*.md", format = "sdist" },
+  { path = "examples/*.py", format = "sdist" },
+  { path = "tests/*.py", format = "sdist" },
+  { path = "scripts/*.py", format = "sdist" },
+  { path = "benchmarks/*.py", format = "sdist" },
+  { path = "benchmarks/results/*.json", format = "sdist" },
+  { path = "benchmarks/results/README.md", format = "sdist" },
+]

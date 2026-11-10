@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  rust:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal --component rustfmt
+      - run: cargo fmt --check
+      - run: cargo test --locked -- --nocapture
+      - run: python scripts/check_release.py
+
+  wheels:
+    runs-on: macos-15
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: arm64
+      - run: rustup toolchain install stable --profile minimal
+      - run: python -m pip install "maturin>=1.8,<2" twine
+      - run: python -m maturin build --release --locked --out dist --interpreter python
+      - run: python -m twine check dist/*
+      - run: python -m pip install --no-deps dist/*.whl
+      - run: python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+      - run: python -m unittest discover -s tests -p 'test*.py' -v
+      - run: python examples/spawn_queue.py
+      - run: python examples/fixed_spsc_batch.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-wheel-${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: arm64
+      - run: rustup toolchain install stable --profile minimal
+      - run: python -m pip install "maturin>=1.8,<2" twine
+      - run: python -m maturin sdist --out dist
+      - run: python -m twine check dist/*
+      - name: Build and install from the source archive
+        run: |
+          python -m pip wheel --no-deps --no-build-isolation --wheel-dir rebuilt dist/*.tar.gz
+          python -m pip install --no-deps rebuilt/*.whl
+          python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+      - name: Run the tests shipped in the source archive
+        run: |
+          mkdir sdist-check
+          tar -xzf dist/*.tar.gz -C sdist-check
+          cd sdist-check/*
+          python -m unittest discover -s tests -p 'test*.py' -v
+          python examples/spawn_queue.py
+          python examples/fixed_spsc_batch.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error

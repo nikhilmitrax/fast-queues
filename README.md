@@ -135,6 +135,8 @@ one producer or more than one consumer with an SPSC queue is unsupported.
   retained optimizations and the strongest performance evidence.
 - [Benchmark result index](benchmarks/results/README.md): methodology and every
   checked-in local result artifact.
+- [Changelog](CHANGELOG.md) and [release guide](docs/releasing.md): release scope,
+  validation, and the GitHub draft release workflow.
 - [Design document](docs/superpowers/specs/2026-06-20-fast-rust-ipc-queue-design.md):
   shared-memory layout and original queue design.
 
