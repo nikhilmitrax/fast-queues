@@ -216,7 +216,7 @@ def cleanup_own_shm() -> Iterator[None]:
         try:
             after = {p.name for p in _DEV_SHM.iterdir() if p.name.startswith(prefix)}
         except OSError:
-            return
+            after = set()
         for leaked in sorted(after - before):
             unlink_shm_name(f"/{leaked}")
 

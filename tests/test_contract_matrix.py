@@ -1008,19 +1008,24 @@ def test_deadline_applies_across_successful_partial_sends(
     q = queue_factory(cls, capacity=4, slot_size=1, producer_claim_limit=1)
     q.put_nowait(b"p")
 
+    ready = threading.Event()
+
     def trickle_drain() -> None:
-        deadline = time.monotonic() + 1.0
+        ready.set()
+        deadline = time.monotonic() + 2.0
         while not q.full() and time.monotonic() < deadline:
-            time.sleep(0.0005)
+            time.sleep(0.0002)
         q.get_nowait()
-        time.sleep(0.002)
+        while not q.full() and time.monotonic() < deadline:
+            time.sleep(0.0002)
         q.get_nowait()
 
     drainer = threading.Thread(target=trickle_drain, daemon=True)
     drainer.start()
     try:
+        assert ready.wait(timeout=2.0)
         with pytest.raises(std_queue.Full) as caught:
-            getattr(q, method)(messages, timeout=0.03)
+            getattr(q, method)(messages, timeout=0.15)
     finally:
         drainer.join(timeout=2.0)
 
