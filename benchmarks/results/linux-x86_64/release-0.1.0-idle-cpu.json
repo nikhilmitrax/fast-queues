@@ -1,0 +1,361 @@
+{
+  "command": "python benchmarks/bench_idle_cpu.py --duration 3.0 --timeout 0.5",
+  "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+  "machine": "x86_64",
+  "os_kernel": "Linux 7.0.0-1017-azure",
+  "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+  "python": "3.13.18",
+  "repeats": 3,
+  "runs": [
+    [
+      {
+        "child_cpu_s": 0.009754999999999995,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.32510057209486465,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0006099149999272
+      },
+      {
+        "child_cpu_s": 0.009599999999999997,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3199327766847569,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0006303510000407
+      },
+      {
+        "child_cpu_s": 0.010001000000000001,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3332992403414465,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0006068989999903
+      },
+      {
+        "child_cpu_s": 0.009771999999999994,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3256620592607084,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0006565769999725
+      },
+      {
+        "child_cpu_s": 0.009498000000000006,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.31653097620022913,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0006541899999775
+      },
+      {
+        "child_cpu_s": 0.0007369999999999998,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.024535980636161355,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0037519630000133
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.009949,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3315656691799101,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.000612224000065
+      },
+      {
+        "child_cpu_s": 0.010204999999999999,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.34008943144987636,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0006813080000256
+      },
+      {
+        "child_cpu_s": 0.009218999999999998,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.30723583185068903,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.000626569000019
+      },
+      {
+        "child_cpu_s": 0.010077000000000001,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.33583014374791015,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.000624032000019
+      },
+      {
+        "child_cpu_s": 0.009888999999999998,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3295611911801893,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0006567110000333
+      },
+      {
+        "child_cpu_s": 0.0007670000000000003,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.025536220954017752,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0035767679999026
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.009371999999999995,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.31233512788982815,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0006231009999738
+      },
+      {
+        "child_cpu_s": 0.009960000000000004,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.33193134796702845,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0006204779999734
+      },
+      {
+        "child_cpu_s": 0.009708999999999992,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3235660902598798,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.000623455999971
+      },
+      {
+        "child_cpu_s": 0.009736999999999997,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3245017551744036,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0006001030000107
+      },
+      {
+        "child_cpu_s": 0.009472,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.3156656808116155,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0006429510000316
+      },
+      {
+        "child_cpu_s": 0.0007749999999999962,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "cpu_percent_of_one_core": 0.025801125341349807,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "python_version": "3.13.18",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0037449520000337
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.009615270645040974,
+          "max": 0.3315656691799101,
+          "mean": 0.32300045638820096,
+          "median": 0.32510057209486465,
+          "min": 0.31233512788982815,
+          "q25": 0.3187178499923464,
+          "q75": 0.3283331206373874
+        }
+      },
+      "queue": "fast_multiprocessing.Queue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.01007832738255976,
+          "max": 0.34008943144987636,
+          "mean": 0.33065118536722055,
+          "median": 0.33193134796702845,
+          "min": 0.3199327766847569,
+          "q25": 0.32593206232589267,
+          "q75": 0.33601038970845243
+        }
+      },
+      "queue": "fast_multiprocessing.FixedQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.01303170424537875,
+          "max": 0.3332992403414465,
+          "mean": 0.32136705415067174,
+          "median": 0.3235660902598798,
+          "min": 0.30723583185068903,
+          "q25": 0.3154009610552844,
+          "q75": 0.3284326653006632
+        }
+      },
+      "queue": "fast_multiprocessing.SpscQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.0056641942867532435,
+          "max": 0.33583014374791015,
+          "mean": 0.32866465272767403,
+          "median": 0.3256620592607084,
+          "min": 0.3245017551744036,
+          "q25": 0.32508190721755603,
+          "q75": 0.3307461015043093
+        }
+      },
+      "queue": "fast_multiprocessing.FixedSpscQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.0069477551842868635,
+          "max": 0.3295611911801893,
+          "mean": 0.32058594939734464,
+          "median": 0.31653097620022913,
+          "min": 0.3156656808116155,
+          "q25": 0.31609832850592234,
+          "q75": 0.3230460836902092
+        }
+      },
+      "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.0006325723525942226,
+          "max": 0.025801125341349807,
+          "mean": 0.025291108977176305,
+          "median": 0.025536220954017752,
+          "min": 0.024535980636161355,
+          "q25": 0.025036100795089555,
+          "q75": 0.025668673147683778
+        }
+      },
+      "queue": "multiprocessing.Queue",
+      "repeats": 3
+    }
+  ]
+}

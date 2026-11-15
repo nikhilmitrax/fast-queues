@@ -34,13 +34,21 @@ slot claims, and an optional zero-dependency `ObjectQueue` built on Python's
 
 ## Performance
 
-Release-build measurements on an **Apple M4 Pro** (`macOS 27.2` / `Darwin 27.2.0`,
-CPython `3.13.13`, `spawn` workers, unpinned macOS P-core scheduling; Linux runs
-support explicit `--pin-cpus`). Each workload runs an untimed warmup before a
-`multiprocessing.Barrier`, measures worker-internal steady-state `perf_counter_ns`
-across `>= 1.0 s` (`>= 0.5 s` on multi-mode sweeps, excluding process startup and
-`join()`), and reports **median (± IQR)** across **5 independent runs**. Raw
-results are in [`benchmarks/results/release-0.1.0-*.json`](benchmarks/results/README.md).
+Release-build measurements on both supported targets use `spawn` workers, run an
+untimed warmup before a `multiprocessing.Barrier`, time worker-internal
+steady-state `perf_counter_ns` across `>= 1.0 s` (`>= 0.5 s` on multi-mode sweeps,
+excluding process startup and `join()`), and report **median (± IQR)**:
+
+- **Linux x86-64**: GitHub Actions `ubuntu-24.04` VM (`AMD EPYC 7763`, `2` vCPUs —
+  `1` physical core × `2` SMT threads, `Linux 7.0.0-1017-azure`, `/dev/shm` `tmpfs`,
+  CPython `3.13.18`, **3 runs**; raw results in
+  [`benchmarks/results/linux-x86_64/release-0.1.0-*.json`](benchmarks/results/README.md);
+  bare-metal Linux hosts can also pass `--pin-cpus auto`).
+- **macOS Apple Silicon**: **Apple M4 Pro** (`14` logical CPUs, `macOS 27.2` /
+  `Darwin 27.2.0`, CPython `3.13.13`, unpinned P-core scheduling, **5 runs**; raw
+  results in [`benchmarks/results/release-0.1.0-*.json`](benchmarks/results/README.md)).
+
+Latency metrics across tables use two two-process topologies:
 
 - **Active RTT (`p50 / p99 / p99.9`)**: two-process (`1P -> 1C`, single
   requester and echo worker) back-to-back ping-pong over up to `100,000` samples
@@ -49,22 +57,79 @@ results are in [`benchmarks/results/release-0.1.0-*.json`](benchmarks/results/RE
   with `300 µs` quiet gaps exceeding `FAST_SPIN_ITERS`, forcing actual kernel
   `futex` / `ulock` wakeups.
 
-| Workload (64-byte records unless noted) | Throughput (median ± IQR) | Per-msg / Bandwidth |
+| Workload (64-byte records unless noted) | Linux x86-64 (`2-vCPU EPYC 7763`) | macOS arm64 (`14-core M4 Pro`) |
 | --- | ---: | ---: |
-| `FixedSpscQueue.put_batch` -> `get_batch_into` | **1.19B ± 9.1M msgs/s** | **0.84 ns/msg** (`70.80 GiB/s`) |
-| `SpscQueue.put_batch` -> `get_batch_into` | **1.03B ± 7.4M msgs/s** | **0.98 ns/msg** (`61.10 GiB/s`) |
-| `Queue` (4-producer MPSC `put_batch`) | **28.21M ± 1.06M msgs/s** | **35.45 ns/msg** (`1.68 GiB/s`) |
-| Single-message SPSC (`SpscQueue` / `FixedSpscQueue`) | **27.51–27.92M msgs/s** | **35.8–36.4 ns/msg** (`0.21 µs` active RTT p50) |
-| Zero-copy `64 KiB` `claim_get` / `claim_put` (`FixedSpscQueue`) | **1.58M** / **970k msgs/s** | **96.56 GiB/s** read / **59.19 GiB/s** write (logical) |
-| Reusable `64 KiB` `put(buffer)` / `get_into(buffer)` | **680k–736k msgs/s** | **41.53–44.92 GiB/s** |
-| Blocked consumer idle CPU (`get(timeout=0.5)`) | — | **0.38–0.40% of one core** (vs. `0.03%` `mp.Queue`) |
+| `FixedSpscQueue.put_batch` -> `get_batch_into` | **228.07M ± 2.03M msgs/s** (`4.38 ns/msg`, `13.59 GiB/s`) | **1.19B ± 9.1M msgs/s** (`0.84 ns/msg`, `70.80 GiB/s`) |
+| `SpscQueue.put_batch` -> `get_batch_into` | **221.64M ± 1.02M msgs/s** (`4.51 ns/msg`, `13.21 GiB/s`) | **1.03B ± 7.4M msgs/s** (`0.98 ns/msg`, `61.10 GiB/s`) |
+| `Queue` (4-producer MPSC `put_batch`) | **21.46M ± 67.6k msgs/s** (`46.60 ns/msg`, `1.28 GiB/s`) | **28.21M ± 1.06M msgs/s** (`35.45 ns/msg`, `1.68 GiB/s`) |
+| Single-message SPSC (`SpscQueue` / `FixedSpscQueue`) | **5.92–6.31M msgs/s** (`0.61–0.62 µs` active RTT p50) | **27.51–27.92M msgs/s** (`0.21 µs` active RTT p50) |
+| Zero-copy `64 KiB` `claim_get` / `claim_put` (`FixedSpscQueue`) | **301k** / **221k msgs/s** (**18.40** / **13.49 GiB/s** logical) | **1.58M** / **970k msgs/s** (**96.56** / **59.19 GiB/s** logical) |
+| Reusable `64 KiB` `put(buffer)` / `get_into(buffer)` | **249k–311k msgs/s** (`15.17–18.97 GiB/s`) | **680k–736k msgs/s** (`41.53–44.92 GiB/s`) |
+| Blocked consumer idle CPU (`get(timeout=0.5)`) | **0.32–0.33% of one core** (vs. `0.03%` `mp.Queue`) | **0.38–0.40% of one core** (vs. `0.03%` `mp.Queue`) |
 
 ### Comparison vs. Python `multiprocessing`
 
 Side-by-side `spawn` benchmarks against stdlib `multiprocessing.Queue` and
-`multiprocessing.SimpleQueue`, same machine and method as above:
+`multiprocessing.SimpleQueue`, using the methodology above:
 
-#### Raw Bytes & Buffers (`--payload-kind bytes`)
+#### Linux x86-64 (`ubuntu-24.04`, 2-vCPU AMD EPYC 7763)
+
+On this `2`-vCPU (`1` core × `2` SMT threads) runner, `4P -> 1C` MPSC (`5`
+workers) and `4P -> 4C` MPMC (`8` workers) oversubscribe the VM's hardware
+threads, reducing aggregate multi-worker throughput relative to dedicated cores
+while keeping active ping-pong RTT at `0.58–0.60 µs`.
+
+##### Raw Bytes & Buffers (`--payload-kind bytes`)
+
+| Workload | Queue | Throughput (median ± IQR) | Per-msg | Active RTT (p50 / p99 / p99.9) | Parked Wake RTT (p50 / p99) | Speedup vs. `mp.Queue` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `64 B` SPSC (`1P -> 1C`) | `multiprocessing.Queue` | 60.4k ± 238 msgs/s | 16,567 ns | 120.22 / 159.04 / 190.24 µs | 134.54 / 181.98 µs | 1.0x |
+| `64 B` SPSC (`1P -> 1C`) | `multiprocessing.SimpleQueue` | 55.8k ± 233 msgs/s | 17,932 ns | 71.73 / 107.71 / 117.59 µs | 81.95 / 107.36 µs | 0.9x |
+| `64 B` SPSC (`1P -> 1C`) | `fast_multiprocessing.Queue` | **6.39M ± 126k msgs/s** | **156.6 ns** | **0.59 / 0.70 / 1.07 µs** | **12.68 / 25.87 µs** | **106x** (203x lower active RTT) |
+| `64 B` SPSC (`1P -> 1C`) | `fast_multiprocessing.FixedQueue` | **6.41M ± 110k msgs/s** | **155.9 ns** | **0.59 / 0.69 / 1.19 µs** | **12.85 / 24.72 µs** | **106x** (203x lower active RTT) |
+| `64 B` SPSC (`1P -> 1C`) | `fast_multiprocessing.SpscQueue` | **5.92M ± 144k msgs/s** | **169.0 ns** | **0.61 / 0.69 / 5.27 µs** | **12.86 / 26.49 µs** | **98.1x** (197x lower active RTT) |
+| `64 B` SPSC (`1P -> 1C`) | `fast_multiprocessing.FixedSpscQueue` | **6.31M ± 99.3k msgs/s** | **158.4 ns** | **0.62 / 0.69 / 2.01 µs** | **12.93 / 27.24 µs** | **105x** (194x lower active RTT) |
+| `64 B` SPSC (`1P -> 1C`) | `FixedSpscQueue` (`put_batch` -> `get_batch_into`) | **228.07M ± 2.03M msgs/s** | **4.38 ns** | — | — | **~3,778x** |
+| `64 B` MPSC (`4P -> 1C`) | `multiprocessing.Queue` | 65.3k ± 821 msgs/s | 15,320 ns | 119.54 / 157.90 / 188.27 µs | 132.46 / 176.88 µs | 1.0x |
+| `64 B` MPSC (`4P -> 1C`) | `fast_multiprocessing.Queue` | **410k ± 55.7k msgs/s** | **2,441 ns** | **0.60 / 0.72 / 1.23 µs** | **12.60 / 23.77 µs** | **6.3x** (199x lower active RTT) |
+| `64 B` MPSC (`4P -> 1C`) | `fast_multiprocessing.FixedQueue` | **584k ± 91.7k msgs/s** | **1,713 ns** | **0.60 / 0.72 / 1.07 µs** | **12.70 / 26.26 µs** | **8.9x** (199x lower active RTT) |
+| `64 B` MPMC (`4P -> 4C`) | `multiprocessing.Queue` | 66.2k ± 1.5k msgs/s | 15,112 ns | 120.66 / 162.10 / 251.16 µs | 131.47 / 169.09 µs | 1.0x |
+| `64 B` MPMC (`4P -> 4C`) | `fast_multiprocessing.FixedQueue` | **1.54M ± 451k msgs/s** | **650.9 ns** | **0.58 / 0.69 / 1.11 µs** | **12.84 / 24.29 µs** | **23.2x** (208x lower active RTT) |
+| `64 KiB` SPSC (`1P -> 1C`) | `multiprocessing.Queue` | 11.3k ± 25 msgs/s (`0.69 GiB/s`) | 88,150 ns | 216.91 / 306.72 / 358.86 µs | 239.08 / 289.16 µs | 1.0x |
+| `64 KiB` SPSC (`1P -> 1C`) | `multiprocessing.SimpleQueue` | 12.9k ± 294 msgs/s (`0.79 GiB/s`) | 77,326 ns | 163.10 / 203.46 / 250.52 µs | 181.68 / 226.24 µs | 1.1x |
+| `64 KiB` SPSC (`1P -> 1C`) | `fast_multiprocessing.FixedSpscQueue` | **304k ± 3.2k msgs/s (`18.57 GiB/s`)** | **3,287 ns** | **11.10 / 27.90 / 46.11 µs** | **29.09 / 42.16 µs** | **26.8x** (19.5x lower active RTT) |
+
+##### SPSC Payload-Size Sweep (`64 B` -> `1 MiB`, `bench_payload_sweep.py`)
+
+In `claim_put`/`claim_get` zero-copy mode, producer and consumer touch only an
+8-byte sequence header in the shared-memory slot without copying payload bytes
+(rates labeled `logical` reflect nominal `payload_size * messages_per_second`):
+
+| Payload | `mp.Queue` | `mp.SimpleQueue` | `FixedSpscQueue` (`put`/`get`) | `FixedSpscQueue` (`put`/`get_into`) | `FixedSpscQueue` (`claim_put`/`claim_get` zero-copy) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `64 B` | 59.9k msgs/s (`3.66 MiB/s`) | 55.6k msgs/s (`3.39 MiB/s`) | **6.34M msgs/s (`0.38 GiB/s`)** | 936k msgs/s (`0.06 GiB/s`) | 256k msgs/s (`0.02 GiB/s` logical) |
+| `1 KiB` | 55.2k msgs/s (`53.87 MiB/s`) | 51.1k msgs/s (`49.88 MiB/s`) | **3.75M msgs/s (`3.57 GiB/s`)** | 831k msgs/s (`0.79 GiB/s`) | 253k msgs/s (`0.24 GiB/s` logical) |
+| `64 KiB` | 11.1k msgs/s (`0.68 GiB/s`) | 12.7k msgs/s (`0.77 GiB/s`) | **301k msgs/s (`18.37 GiB/s`)** | 235k msgs/s (`14.33 GiB/s`) | 252k msgs/s (`15.39 GiB/s` logical) |
+| `1 MiB` | 782 msgs/s (`0.76 GiB/s`) | 474 msgs/s (`0.46 GiB/s`) | 10.8k msgs/s (`10.54 GiB/s`) | 11.3k msgs/s (`11.02 GiB/s`) | **255k msgs/s (`249.15 GiB/s` logical)** |
+
+##### Python Objects & PEP 574 `PickleBuffer` (`ObjectQueue` vs. `multiprocessing`)
+
+| Workload | Queue | Throughput (median ± IQR) | Active RTT (p50 / p99) | Parked Wake RTT (p50 / p99) | Speedup vs. `mp.Queue` |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `dict` SPSC (`1P -> 1C`) | `multiprocessing.Queue` | 53.1k ± 2.0k msgs/s | 133.46 / 176.12 µs | 144.12 / 184.09 µs | 1.0x |
+| `dict` SPSC (`1P -> 1C`) | `multiprocessing.SimpleQueue` | 51.6k ± 1.7k msgs/s | 81.60 / 119.25 µs | 92.93 / 130.58 µs | 1.0x |
+| `dict` SPSC (`1P -> 1C`) | `fast_multiprocessing.ObjectQueue(spsc=True)` | **157k ± 911 msgs/s** | **20.16 / 44.01 µs** | **53.88 / 71.89 µs** | **3.0x** (6.6x lower active RTT) |
+| `dict` MPSC (`4P -> 1C`) | `multiprocessing.Queue` | 56.9k ± 3.1k msgs/s | 133.32 / 174.76 µs | 147.36 / 187.21 µs | 1.0x |
+| `dict` MPSC (`4P -> 1C`) | `multiprocessing.SimpleQueue` | 76.4k ± 1.2k msgs/s | 80.09 / 119.39 µs | 94.40 / 131.47 µs | 1.3x |
+| `dict` MPSC (`4P -> 1C`) | `fast_multiprocessing.ObjectQueue` | **69.4k ± 1.6k msgs/s** | **20.96 / 47.14 µs** | **54.40 / 73.05 µs** | **1.2x** (6.4x lower active RTT) |
+| `1 MiB` `PickleBuffer` SPSC | `multiprocessing.Queue` | 456 ± 2.4 msgs/s (`0.45 GiB/s`) | 5,350.02 / 6,335.14 µs | 5,337.66 / 5,956.49 µs | 1.0x |
+| `1 MiB` `PickleBuffer` SPSC | `multiprocessing.SimpleQueue` | 469 ± 19 msgs/s (`0.46 GiB/s`) | 2,843.90 / 3,249.45 µs | 3,847.26 / 4,705.62 µs | 1.0x |
+| `1 MiB` `PickleBuffer` SPSC | `fast_multiprocessing.ObjectQueue` | **833 ± 8.7 msgs/s (`0.81 GiB/s`)** | **1,799.54 / 2,110.47 µs** | **1,817.44 / 1,982.60 µs** | **1.8x** (3.0x lower active RTT) |
+| `1 MiB` `PickleBuffer` SPSC | `fast_multiprocessing.ObjectQueue(spsc=True)` | **8.45k ± 130 msgs/s (`8.25 GiB/s`)** | **406.01 / 529.75 µs** | **417.80 / 482.35 µs** | **18.5x** (13.2x lower active RTT) |
+
+#### macOS Apple Silicon (14-core Apple M4 Pro)
+
+##### Raw Bytes & Buffers (`--payload-kind bytes`)
 
 | Workload | Queue | Throughput (median ± IQR) | Per-msg | Active RTT (p50 / p99 / p99.9) | Parked Wake RTT (p50 / p99) | Speedup vs. `mp.Queue` |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -83,7 +148,7 @@ Side-by-side `spawn` benchmarks against stdlib `multiprocessing.Queue` and
 | `64 KiB` SPSC (`1P -> 1C`) | `multiprocessing.SimpleQueue` | 63.5k ± 556 msgs/s (`3.88 GiB/s`) | 15,739 ns | 38.12 / 61.79 / 96.42 µs | 64.83 / 139.65 µs | 1.2x |
 | `64 KiB` SPSC (`1P -> 1C`) | `fast_multiprocessing.FixedSpscQueue` | **697k ± 7.0k msgs/s (`42.56 GiB/s`)** | **1,434 ns** | **3.92 / 7.96 / 17.04 µs** | **13.92 / 24.90 µs** | **12.8x** (12.7x lower active RTT) |
 
-#### SPSC Payload-Size Sweep (`64 B` -> `1 MiB`, `bench_payload_sweep.py`)
+##### SPSC Payload-Size Sweep (`64 B` -> `1 MiB`, `bench_payload_sweep.py`)
 
 Shows the transition from per-message overhead (`<= 1 KiB`) to memory-bandwidth
 copying (`>= 64 KiB`). In `claim_put`/`claim_get` zero-copy mode, producer and
@@ -97,7 +162,7 @@ slot without copying payload bytes:
 | `64 KiB` | 54.6k msgs/s (`3.33 GiB/s`) | 66.4k msgs/s (`4.05 GiB/s`) | **701k msgs/s (`42.79 GiB/s`)** | 678k msgs/s (`41.38 GiB/s`) | **2.21M msgs/s (`134.66 GiB/s` logical)** |
 | `1 MiB` | 5.73k msgs/s (`5.60 GiB/s`) | 5.89k msgs/s (`5.75 GiB/s`) | 56.5k msgs/s (`55.16 GiB/s`) | **56.9k msgs/s (`55.58 GiB/s`)** | **2.23M msgs/s (`2,179 GiB/s` logical)** |
 
-#### Python Objects & PEP 574 `PickleBuffer` (`ObjectQueue` vs. `multiprocessing`)
+##### Python Objects & PEP 574 `PickleBuffer` (`ObjectQueue` vs. `multiprocessing`)
 
 Apples-to-apples serialization comparing structured Python `dict` messages and
 `1 MiB` PEP 574 out-of-band `PickleBuffer` payloads (`--payload-kind oob`):
@@ -126,12 +191,15 @@ Apples-to-apples serialization comparing structured Python `dict` messages and
   shared-memory ring (parking via `futex` / `ulock` only when empty or full).
 - Even with full Python object pickling (`ObjectQueue`), avoiding pipes and
   feeder threads plus unpickling zero-copy from `claim_get()` keeps active RTT
-  ~8–9.5x lower on small dicts and hits **48.8 GiB/s** (`8.8x` throughput) on
+  ~6.4–9.5x lower on small dicts, while `ObjectQueue(spsc=True)` reaches
+  **8.25 GiB/s** (`18.5x` throughput, `13.2x` lower active RTT) on the 2-vCPU
+  Linux runner and **48.8 GiB/s** (`8.8x` throughput) on Apple M4 Pro for
   `1 MiB` PEP 574 `PickleBuffer` payloads by framing out-of-band buffers into the
   ring slot instead of flattening and copying through pipes.
 - **Tradeoff:** `fast-multiprocessing` rings preallocate fixed `capacity * slot_size`
-  shared memory, and periodic `5 ms` signal checks keep blocked-idle CPU around
-  ~0.4% of a core (vs. ~0.03% for `multiprocessing.Queue`). Keep using stdlib
+  shared memory, and periodic signal checks keep blocked-idle CPU around
+  ~0.32–0.40% of a core (`0.32–0.33%` on Linux `futex`, `0.38–0.40%` on macOS
+  `ulock`, vs. ~0.03% for `multiprocessing.Queue`). Keep using stdlib
   `multiprocessing.Queue` when individual messages have unbounded sizes or
   transfer OS file descriptors/handles via `multiprocessing.reduction`.
 

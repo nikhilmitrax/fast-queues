@@ -1,0 +1,175 @@
+{
+  "command": "python benchmarks/bench_batch.py --queue fixed-spsc --mode packed --payload-size 64 --min-duration 1.0 --capacity 16384 --batch-size 8192",
+  "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+  "machine": "x86_64",
+  "os_kernel": "Linux 7.0.0-1017-azure",
+  "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+  "python": "3.13.18",
+  "repeats": 3,
+  "runs": [
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 13.593774923656433,
+        "machine": "x86_64",
+        "messages": 242941952,
+        "messages_per_second": 228065698.14956748,
+        "mib_per_second": 13920.025521824187,
+        "mode": "packed",
+        "ns_per_message": 4.384701461524439,
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "seconds": 1.065227932,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 13.611303030969937,
+        "machine": "x86_64",
+        "messages": 252837888,
+        "messages_per_second": 228359770.99203733,
+        "mib_per_second": 13937.974303713216,
+        "mode": "packed",
+        "ns_per_message": 4.379055013305601,
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "seconds": 1.107191021,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "AMD EPYC 7763 64-Core Processor",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 13.369289723376394,
+        "machine": "x86_64",
+        "messages": 242720768,
+        "messages_per_second": 224299461.455666,
+        "mib_per_second": 13690.152676737427,
+        "mode": "packed",
+        "ns_per_message": 4.458325461461954,
+        "os_kernel": "Linux 7.0.0-1017-azure",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.18",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "seconds": 1.08212818,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "batch_size": 8192,
+      "capacity": 16384,
+      "metrics": {
+        "gib_per_second": {
+          "iqr": 0.12100665379677089,
+          "max": 13.611303030969937,
+          "mean": 13.524789226000921,
+          "median": 13.593774923656433,
+          "min": 13.369289723376394,
+          "q25": 13.481532323516413,
+          "q75": 13.602538977313184
+        },
+        "messages": {
+          "iqr": 5058560.0,
+          "max": 252837888.0,
+          "mean": 246166869.33333334,
+          "median": 242941952.0,
+          "min": 242720768.0,
+          "q25": 242831360.0,
+          "q75": 247889920.0
+        },
+        "messages_per_second": {
+          "iqr": 2030154.7681856453,
+          "max": 228359770.99203733,
+          "mean": 226908310.19909027,
+          "median": 228065698.14956748,
+          "min": 224299461.455666,
+          "q25": 226182579.80261675,
+          "q75": 228212734.5708024
+        },
+        "mib_per_second": {
+          "iqr": 123.91081348789339,
+          "max": 13937.974303713216,
+          "mean": 13849.384167424943,
+          "median": 13920.025521824187,
+          "min": 13690.152676737427,
+          "q25": 13805.089099280807,
+          "q75": 13928.9999127687
+        },
+        "ns_per_message": {
+          "iqr": 0.03963522407817699,
+          "max": 4.458325461461954,
+          "mean": 4.407360645430665,
+          "median": 4.384701461524439,
+          "min": 4.379055013305601,
+          "q25": 4.38187823741502,
+          "q75": 4.421513461493197
+        },
+        "seconds": {
+          "iqr": 0.020981544500000116,
+          "max": 1.107191021,
+          "mean": 1.0848490443333334,
+          "median": 1.08212818,
+          "min": 1.065227932,
+          "q25": 1.0736780559999999,
+          "q75": 1.0946596005
+        },
+        "warmup_messages": {
+          "iqr": 0.0,
+          "max": 16384.0,
+          "mean": 16384.0,
+          "median": 16384.0,
+          "min": 16384.0,
+          "q25": 16384.0,
+          "q75": 16384.0
+        }
+      },
+      "mode": "packed",
+      "payload_size": 64,
+      "queue": "fast_multiprocessing.FixedSpscQueue",
+      "repeats": 3,
+      "slot_size": 64,
+      "topology": "spsc"
+    }
+  ]
+}
