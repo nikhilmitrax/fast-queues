@@ -94,8 +94,11 @@ where
         "suffix canary clobbered (count={count}, align_rem={align_rem})"
     );
     let decoded = buf[offset..offset + count * 8]
-        .chunks_exact(8)
-        .map(|chunk| u64::from_ne_bytes(chunk.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .copied()
+        .map(u64::from_ne_bytes)
         .collect();
     (result, decoded)
 }

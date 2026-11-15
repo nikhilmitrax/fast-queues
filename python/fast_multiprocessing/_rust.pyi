@@ -4,11 +4,11 @@ from types import TracebackType
 from typing import Self, final
 
 if sys.version_info >= (3, 12):
-    from collections.abc import Buffer
+    from collections.abc import Buffer as _Buffer
 else:
     from typing import TypeAlias
 
-    Buffer: TypeAlias = object
+    _Buffer: TypeAlias = object
 
 __all__ = [
     "__version__",
@@ -89,11 +89,11 @@ class Queue:
     def closed(self) -> bool: ...
     def put(
         self,
-        data: Buffer,
+        data: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> None: ...
-    def put_nowait(self, data: Buffer) -> None: ...
+    def put_nowait(self, data: _Buffer) -> None: ...
     def get(
         self,
         block: bool = True,
@@ -102,13 +102,13 @@ class Queue:
     def get_nowait(self) -> bytes: ...
     def get_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
     def put_many(
         self,
-        messages: Iterable[Buffer],
+        messages: Iterable[_Buffer],
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
@@ -120,7 +120,7 @@ class Queue:
     ) -> list[bytes]: ...
     def put_batch(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
@@ -129,11 +129,11 @@ class Queue:
     ) -> int: ...
     def get_batch_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
-        lengths: Buffer | None = None,
+        lengths: _Buffer | None = None,
         check: bool = True,
         block: bool = True,
         timeout: float | None = None,
@@ -180,11 +180,11 @@ class SpscQueue:
     def closed(self) -> bool: ...
     def put(
         self,
-        data: Buffer,
+        data: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> None: ...
-    def put_nowait(self, data: Buffer) -> None: ...
+    def put_nowait(self, data: _Buffer) -> None: ...
     def get(
         self,
         block: bool = True,
@@ -193,13 +193,13 @@ class SpscQueue:
     def get_nowait(self) -> bytes: ...
     def get_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
     def put_many(
         self,
-        messages: Iterable[Buffer],
+        messages: Iterable[_Buffer],
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
@@ -211,7 +211,7 @@ class SpscQueue:
     ) -> list[bytes]: ...
     def put_batch(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
@@ -220,11 +220,11 @@ class SpscQueue:
     ) -> int: ...
     def get_batch_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
-        lengths: Buffer | None = None,
+        lengths: _Buffer | None = None,
         check: bool = True,
         block: bool = True,
         timeout: float | None = None,
@@ -285,11 +285,11 @@ class FixedQueue:
     def closed(self) -> bool: ...
     def put(
         self,
-        data: Buffer,
+        data: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> None: ...
-    def put_nowait(self, data: Buffer) -> None: ...
+    def put_nowait(self, data: _Buffer) -> None: ...
     def get(
         self,
         block: bool = True,
@@ -298,13 +298,13 @@ class FixedQueue:
     def get_nowait(self) -> bytes: ...
     def get_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
     def put_many(
         self,
-        messages: Iterable[Buffer],
+        messages: Iterable[_Buffer],
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
@@ -316,7 +316,7 @@ class FixedQueue:
     ) -> list[bytes]: ...
     def put_batch(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
@@ -325,11 +325,11 @@ class FixedQueue:
     ) -> int: ...
     def get_batch_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
-        lengths: Buffer | None = None,
+        lengths: _Buffer | None = None,
         check: bool = True,
         block: bool = True,
         timeout: float | None = None,
@@ -380,11 +380,11 @@ class FixedSpscQueue:
     def closed(self) -> bool: ...
     def put(
         self,
-        data: Buffer,
+        data: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> None: ...
-    def put_nowait(self, data: Buffer) -> None: ...
+    def put_nowait(self, data: _Buffer) -> None: ...
     def get(
         self,
         block: bool = True,
@@ -393,13 +393,13 @@ class FixedSpscQueue:
     def get_nowait(self) -> bytes: ...
     def get_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
     def put_many(
         self,
-        messages: Iterable[Buffer],
+        messages: Iterable[_Buffer],
         block: bool = True,
         timeout: float | None = None,
     ) -> int: ...
@@ -411,7 +411,7 @@ class FixedSpscQueue:
     ) -> list[bytes]: ...
     def put_batch(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
@@ -420,11 +420,11 @@ class FixedSpscQueue:
     ) -> int: ...
     def get_batch_into(
         self,
-        buffer: Buffer,
+        buffer: _Buffer,
         max_messages: int | None = None,
         *,
         stride: int | None = None,
-        lengths: Buffer | None = None,
+        lengths: _Buffer | None = None,
         check: bool = True,
         block: bool = True,
         timeout: float | None = None,

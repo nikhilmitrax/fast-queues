@@ -853,27 +853,49 @@ def _object_spec_strategy(draw: st.DrawFn, *, allow_marker: bool = True) -> Any:
     return spec
 
 
-def _materialize_spec(spec: Any) -> Any:
+def _materialize_spec(
+    spec: Any,
+    cleanup: tuple[list[pickle.PickleBuffer], list[memoryview]] | None = None,
+) -> Any:
     tag = spec[0]
     if tag in ("int", "str", "bytes"):
         return spec[1]
     if tag == "bytearray":
         return bytearray(spec[1])
     if tag == "mv1d_ro":
-        return pickle.PickleBuffer(memoryview(spec[1]))
+        mv = memoryview(spec[1])
+        pb = pickle.PickleBuffer(mv)
+        if cleanup is not None:
+            cleanup[0].append(pb)
+            cleanup[1].append(mv)
+        return pb
     if tag == "mv1d_rw":
         _, payload, lpad, rpad = spec
         buf = bytearray(lpad) + bytearray(payload) + bytearray(rpad)
-        return pickle.PickleBuffer(memoryview(buf)[lpad : lpad + len(payload)])
+        base_mv = memoryview(buf)
+        mv = base_mv[lpad : lpad + len(payload)]
+        pb = pickle.PickleBuffer(mv)
+        if cleanup is not None:
+            cleanup[0].append(pb)
+            cleanup[1].extend((mv, base_mv))
+        return pb
     if tag == "tuple":
-        return tuple(_materialize_spec(item) for item in spec[1])
+        return tuple(_materialize_spec(item, cleanup=cleanup) for item in spec[1])
     if tag == "list":
-        return [_materialize_spec(item) for item in spec[1]]
+        return [_materialize_spec(item, cleanup=cleanup) for item in spec[1]]
     if tag == "dict":
-        return {k: _materialize_spec(v) for k, v in spec[1]}
+        return {k: _materialize_spec(v, cleanup=cleanup) for k, v in spec[1]}
     if tag == "marker":
-        return _LookaheadMarker(_materialize_spec(spec[1]))
+        return _LookaheadMarker(_materialize_spec(spec[1], cleanup=cleanup))
     raise AssertionError(f"unknown spec tag: {tag}")
+
+
+def _release_materialized(cleanup: tuple[list[pickle.PickleBuffer], list[memoryview]]) -> None:
+    pbs, mvs = cleanup
+    for pb in pbs:
+        pb.release()
+    for mv in mvs:
+        mv.release()
 
 
 def _assert_matches_spec(got: Any, spec: Any) -> None:
@@ -987,28 +1009,32 @@ class ObjectQueueStateMachine(RuleBasedStateMachine):
     )
     def put_item(self, spec: Any, use_timeout_zero: bool, use_nowait: bool) -> None:
         assert self.queue is not None
-        obj = _materialize_spec(spec)
+        cleanup: tuple[list[pickle.PickleBuffer], list[memoryview]] = ([], [])
+        try:
+            obj = _materialize_spec(spec, cleanup=cleanup)
 
-        def call_put() -> None:
-            if use_timeout_zero:
-                self.queue.put(obj, block=True, timeout=0.0)  # type: ignore[union-attr]
-            elif use_nowait:
-                self.queue.put_nowait(obj)  # type: ignore[union-attr]
-            else:
-                self.queue.put(obj, block=False)  # type: ignore[union-attr]
+            def call_put() -> None:
+                if use_timeout_zero:
+                    self.queue.put(obj, block=True, timeout=0.0)  # type: ignore[union-attr]
+                elif use_nowait:
+                    self.queue.put_nowait(obj)  # type: ignore[union-attr]
+                else:
+                    self.queue.put(obj, block=False)  # type: ignore[union-attr]
 
-        if self.closed:
-            with pytest.raises(RuntimeError) as exc_info:
-                call_put()
-            _assert_closed_error(exc_info.value)
-            return
-        if self._free_slots() == 0:
-            with pytest.raises(std_queue.Full):
-                call_put()
-            return
+            if self.closed:
+                with pytest.raises(RuntimeError) as exc_info:
+                    call_put()
+                _assert_closed_error(exc_info.value)
+                return
+            if self._free_slots() == 0:
+                with pytest.raises(std_queue.Full):
+                    call_put()
+                return
 
-        call_put()
-        self.model.append(spec)
+            call_put()
+            self.model.append(spec)
+        finally:
+            _release_materialized(cleanup)
 
     @rule(use_timeout_zero=st.booleans(), use_nowait=st.booleans())
     def get_item(self, use_timeout_zero: bool, use_nowait: bool) -> None:
@@ -1055,59 +1081,63 @@ class ObjectQueueStateMachine(RuleBasedStateMachine):
         else:
             specs_to_send = list(specs)
 
-        materialized = [_materialize_spec(s) for s in specs_to_send]
-        if batch_kind == "tuple":
-            items_arg: Any = tuple(materialized)
-        elif batch_kind == "gen":
-            items_arg = (item for item in materialized)
-        else:
-            items_arg = materialized
+        cleanup: tuple[list[pickle.PickleBuffer], list[memoryview]] = ([], [])
+        try:
+            materialized = [_materialize_spec(s, cleanup=cleanup) for s in specs_to_send]
+            if batch_kind == "tuple":
+                items_arg: Any = tuple(materialized)
+            elif batch_kind == "gen":
+                items_arg = (item for item in materialized)
+            else:
+                items_arg = materialized
 
-        def call_put_many() -> int:
-            if use_timeout_zero:
-                return self.queue.put_many(items_arg, block=True, timeout=0.0)  # type: ignore[union-attr]
-            return self.queue.put_many(items_arg, block=False)  # type: ignore[union-attr]
+            def call_put_many() -> int:
+                if use_timeout_zero:
+                    return self.queue.put_many(items_arg, block=True, timeout=0.0)  # type: ignore[union-attr]
+                return self.queue.put_many(items_arg, block=False)  # type: ignore[union-attr]
 
-        if not specs_to_send:
+            if not specs_to_send:
+                if self.closed:
+                    with pytest.raises(RuntimeError) as exc_info:
+                        call_put_many()
+                    _assert_closed_error(exc_info.value)
+                    assert getattr(exc_info.value, "sent", None) == 0
+                else:
+                    assert call_put_many() == 0
+                return
+
             if self.closed:
                 with pytest.raises(RuntimeError) as exc_info:
                     call_put_many()
                 _assert_closed_error(exc_info.value)
                 assert getattr(exc_info.value, "sent", None) == 0
-            else:
-                assert call_put_many() == 0
-            return
+                return
 
-        if self.closed:
-            with pytest.raises(RuntimeError) as exc_info:
-                call_put_many()
-            _assert_closed_error(exc_info.value)
-            assert getattr(exc_info.value, "sent", None) == 0
-            return
+            free = self._free_slots()
+            if free == 0:
+                with pytest.raises(std_queue.Full) as exc_info:
+                    call_put_many()
+                assert getattr(exc_info.value, "sent", None) == 0
+                return
 
-        free = self._free_slots()
-        if free == 0:
+            if len(specs_to_send) <= free:
+                sent = call_put_many()
+                assert sent == len(specs_to_send)
+                self.model.extend(specs_to_send)
+                return
+
+            if not use_timeout_zero:
+                sent = call_put_many()
+                assert sent == free
+                self.model.extend(specs_to_send[:free])
+                return
+
             with pytest.raises(std_queue.Full) as exc_info:
                 call_put_many()
-            assert getattr(exc_info.value, "sent", None) == 0
-            return
-
-        if len(specs_to_send) <= free:
-            sent = call_put_many()
-            assert sent == len(specs_to_send)
-            self.model.extend(specs_to_send)
-            return
-
-        if not use_timeout_zero:
-            sent = call_put_many()
-            assert sent == free
+            assert getattr(exc_info.value, "sent", None) == free
             self.model.extend(specs_to_send[:free])
-            return
-
-        with pytest.raises(std_queue.Full) as exc_info:
-            call_put_many()
-        assert getattr(exc_info.value, "sent", None) == free
-        self.model.extend(specs_to_send[:free])
+        finally:
+            _release_materialized(cleanup)
 
     @rule(
         raw_max=st.integers(min_value=1, max_value=12),
@@ -1169,38 +1199,42 @@ class ObjectQueueStateMachine(RuleBasedStateMachine):
         assert self.queue is not None
         global _FAIL_TRANSIENT_DECODE
 
-        items_list = list(self.model)
-        marker_idx = next(
-            (idx for idx in range(1, len(items_list)) if _contains_marker_spec(items_list[idx])),
-            None,
-        )
-        if marker_idx is None:
-            assert not self.closed
-            if not self.model:
-                self.queue.put_nowait(_materialize_spec(head_spec))
-                self.model.append(head_spec)
-            marker_spec = ("marker", marker_inner_spec)
-            self.queue.put_nowait(_materialize_spec(marker_spec))
-            self.model.append(marker_spec)
-            if include_tail and self._free_slots() >= 1:
-                self.queue.put_nowait(_materialize_spec(tail_spec))
-                self.model.append(tail_spec)
+        cleanup: tuple[list[pickle.PickleBuffer], list[memoryview]] = ([], [])
+        try:
             items_list = list(self.model)
             marker_idx = next(
-                idx for idx in range(1, len(items_list)) if _contains_marker_spec(items_list[idx])
+                (idx for idx in range(1, len(items_list)) if _contains_marker_spec(items_list[idx])),
+                None,
             )
+            if marker_idx is None:
+                assert not self.closed
+                if not self.model:
+                    self.queue.put_nowait(_materialize_spec(head_spec, cleanup=cleanup))
+                    self.model.append(head_spec)
+                marker_spec = ("marker", marker_inner_spec)
+                self.queue.put_nowait(_materialize_spec(marker_spec, cleanup=cleanup))
+                self.model.append(marker_spec)
+                if include_tail and self._free_slots() >= 1:
+                    self.queue.put_nowait(_materialize_spec(tail_spec, cleanup=cleanup))
+                    self.model.append(tail_spec)
+                items_list = list(self.model)
+                marker_idx = next(
+                    idx for idx in range(1, len(items_list)) if _contains_marker_spec(items_list[idx])
+                )
 
-        _FAIL_TRANSIENT_DECODE = True
-        try:
-            got = self.queue.get_many(len(self.model), block=False)
+            _FAIL_TRANSIENT_DECODE = True
+            try:
+                got = self.queue.get_many(len(self.model), block=False)
+            finally:
+                _FAIL_TRANSIENT_DECODE = False
+
+            assert len(got) == marker_idx
+            for item in got:
+                _assert_matches_spec(item, self.model.popleft())
+            assert self.queue._pending_raw is not None
+            self.has_pending_raw = True
         finally:
-            _FAIL_TRANSIENT_DECODE = False
-
-        assert len(got) == marker_idx
-        for item in got:
-            _assert_matches_spec(item, self.model.popleft())
-        assert self.queue._pending_raw is not None
-        self.has_pending_raw = True
+            _release_materialized(cleanup)
 
     @rule()
     def close_queue(self) -> None:
@@ -1336,12 +1370,17 @@ def test_loads_from_buffer_fuzz(
     if cut < len(valid_stream):
         _assert_loads_validation_only(valid_stream[:cut])
 
-    oob_payload, oob_bufs = _dump_parts(pickle.PickleBuffer(memoryview(oob_sample)))
+    mv_oob = memoryview(oob_sample)
+    pb_oob = pickle.PickleBuffer(mv_oob)
+    oob_bufs: list[memoryview] = []
     try:
+        oob_payload, oob_bufs = _dump_parts(pb_oob)
         oob_frame = bytes(_pack_frame(oob_payload, oob_bufs))
     finally:
         for buf in oob_bufs:
             buf.release()
+        pb_oob.release()
+        mv_oob.release()
     assert bytes(memoryview(_loads_from_buffer(oob_frame))) == oob_sample
     if cut < len(oob_frame):
         with pytest.raises(pickle.UnpicklingError):

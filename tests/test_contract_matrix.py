@@ -1544,9 +1544,18 @@ def test_object_queue_pure_objects_and_oob_pickle_buffers(
     # Non-contiguous PickleBuffer cannot be pickled by CPython (even in-band); verify clean
     # PicklingError propagation, release of earlier captured OOB views, and empty queue state.
     raw_ok = bytearray(b"1234")
-    strided = memoryview(bytearray(b"0a1b2c3d"))[::2]
-    with pytest.raises(pickle.PicklingError):
-        oq.put({"ok": pickle.PickleBuffer(raw_ok), "strided": pickle.PickleBuffer(strided)})
+    base_strided = memoryview(bytearray(b"0a1b2c3d"))
+    strided = base_strided[::2]
+    pb_ok = pickle.PickleBuffer(raw_ok)
+    pb_strided = pickle.PickleBuffer(strided)
+    try:
+        with pytest.raises(pickle.PicklingError):
+            oq.put({"ok": pb_ok, "strided": pb_strided})
+    finally:
+        pb_ok.release()
+        pb_strided.release()
+        strided.release()
+        base_strided.release()
     raw_ok.extend(b"56")
     assert oq.empty()
 
