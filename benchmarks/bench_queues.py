@@ -2,50 +2,75 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import multiprocessing as mp
+import os
 import platform
-import statistics
 import sys
 import time
-import warnings
 from dataclasses import asdict, dataclass
-from typing import Callable
+from pathlib import Path
+from typing import Any, Callable
 
-from fast_multiprocessing import FixedQueue as FastFixedQueue
-from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue
-from fast_multiprocessing import Queue as FastQueue
-from fast_multiprocessing import SpscQueue as FastSpscQueue
-from fast_multiprocessing import build_profile as fast_build_profile
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+from benchmarks._common import (  # noqa: E402
+    OobPayload,
+    apply_worker_affinity,
+    calibrate_and_run,
+    compute_latency_percentiles,
+    default_warmup_messages,
+    detect_cpu_brand,
+    detect_os_kernel,
+    load_torch_info,
+    parse_pin_cpus,
+    resolve_duration_and_messages,
+    run_timed_workers,
+    validate_topology_counts,
+)
+from fast_multiprocessing import FixedQueue as FastFixedQueue  # noqa: E402
+from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue  # noqa: E402
+from fast_multiprocessing import ObjectQueue as FastObjectQueue  # noqa: E402
+from fast_multiprocessing import Queue as FastQueue  # noqa: E402
+from fast_multiprocessing import SpscQueue as FastSpscQueue  # noqa: E402
+from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
 
 
 def _load_torch_info():
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            import torch  # type: ignore
-            import torch.multiprocessing as torch_mp  # type: ignore
-    except Exception:
-        return None, None
-    return torch_mp.Queue, torch.__version__
+    return load_torch_info()
 
 
 @dataclass
 class BenchResult:
     queue: str
     topology: str
+    payload_kind: str
     payload_size: int
     messages: int
+    warmup_messages: int
     producers: int
     consumers: int
     capacity: int
     slot_size: int
     seconds: float
     messages_per_second: float
+    ns_per_message: float
     mib_per_second: float
-    latency_p50_us: float
-    latency_p99_us: float
+    gib_per_second: float
+    roundtrip_samples: int
     roundtrip_p50_us: float
     roundtrip_p99_us: float
+    roundtrip_p999_us: float
+    parked_idle_us: float
+    parked_rtt_samples: int
+    parked_rtt_p50_us: float
+    parked_rtt_p99_us: float
+    parked_rtt_p999_us: float
+    pinned_cpus: list[int] | None
+    cpu_brand: str
+    os_kernel: str
     python_version: str
     platform: str
     machine: str
@@ -55,301 +80,439 @@ class BenchResult:
     torch_version: str | None
 
 
-def _wait_for_start(start_event=None, ready_q=None) -> None:
-    if ready_q is not None:
-        ready_q.put(None)
-    if start_event is not None:
-        start_event.wait()
+def _make_payload(payload_kind: str, payload_size: int) -> object:
+    if payload_kind == "bytes":
+        return b"x" * payload_size
+    if payload_kind == "dict":
+        return {
+            "id": 42,
+            "tag": "event",
+            "values": [1, 2, 3, 4],
+            "ok": True,
+            "data": b"x" * payload_size,
+        }
+    if payload_kind == "oob":
+        return OobPayload(
+            {"id": 42, "tag": "frame", "shape": [payload_size]},
+            bytearray(b"x" * payload_size),
+        )
+    raise ValueError(f"unknown payload_kind {payload_kind}")
 
 
-def _wait_for_ready(ready_q, count: int) -> None:
-    for _ in range(count):
-        ready_q.get(timeout=10)
-
-
-def _producer(q, payload: bytes, count: int, start_event=None, ready_q=None) -> None:
-    _wait_for_start(start_event, ready_q)
-    for _ in range(count):
+def _producer(
+    q: Any,
+    payload: object,
+    warmup_count: int,
+    timed_count: int,
+    barrier: Any,
+    timing_q: Any,
+    pinned_cpus: list[int] | None,
+    worker_slot: int,
+) -> None:
+    apply_worker_affinity(pinned_cpus, worker_slot)
+    for _ in range(warmup_count):
         q.put(payload)
+    barrier.wait()
+    started_ns = time.perf_counter_ns()
+    for _ in range(timed_count):
+        q.put(payload)
+    finished_ns = time.perf_counter_ns()
+    timing_q.put((started_ns, finished_ns))
 
 
-def _consumer(q, count: int, start_event=None, ready_q=None) -> None:
-    _wait_for_start(start_event, ready_q)
-    for _ in range(count):
+def _consumer(
+    q: Any,
+    warmup_count: int,
+    timed_count: int,
+    barrier: Any,
+    timing_q: Any,
+    pinned_cpus: list[int] | None,
+    worker_slot: int,
+) -> None:
+    apply_worker_affinity(pinned_cpus, worker_slot)
+    for _ in range(warmup_count):
         q.get()
+    barrier.wait()
+    started_ns = time.perf_counter_ns()
+    for _ in range(timed_count):
+        q.get()
+    finished_ns = time.perf_counter_ns()
+    timing_q.put((started_ns, finished_ns))
 
 
-def _latency_producer(q, payload_size: int, count: int, start_event=None, ready_q=None) -> None:
-    _wait_for_start(start_event, ready_q)
-    padding = b"x" * max(payload_size - 8, 0)
-    for _ in range(count):
-        started_ns = time.perf_counter_ns()
-        q.put(started_ns.to_bytes(8, "little") + padding)
-
-
-def _latency_consumer(q, count: int, out: mp.Queue, start_event=None, ready_q=None) -> None:
-    _wait_for_start(start_event, ready_q)
-    latencies_us: list[float] = []
-    for _ in range(count):
-        payload = q.get()
-        started_ns = int.from_bytes(payload[:8], "little")
-        latencies_us.append((time.perf_counter_ns() - started_ns) / 1000.0)
-    out.put(latencies_us)
-
-
-def _roundtrip_echo(request_q, response_q, count: int, start_event=None, ready_q=None) -> None:
-    _wait_for_start(start_event, ready_q)
-    for _ in range(count):
+def _roundtrip_echo(
+    request_q: Any,
+    response_q: Any,
+    total_count: int,
+    barrier: Any,
+    pinned_cpus: list[int] | None,
+    worker_slot: int,
+) -> None:
+    apply_worker_affinity(pinned_cpus, worker_slot)
+    barrier.wait()
+    for _ in range(total_count):
         response_q.put(request_q.get())
+
+
+def _measure_throughput_once(
+    ctx: Any,
+    queue_factory: Callable[[], object],
+    producers: int,
+    consumers: int,
+    capacity: int,
+    slot_size: int,
+    payload: object,
+    timed_total: int,
+    explicit_warmup: int | None,
+    pinned_cpus: list[int] | None,
+) -> tuple[float, int, int]:
+    if timed_total % producers != 0 or timed_total % consumers != 0:
+        raise ValueError("messages must divide evenly across producers and consumers")
+
+    quantum = math.lcm(producers, consumers)
+    warmup_total = default_warmup_messages(timed_total, capacity, quantum, explicit_warmup)
+    warmup_per_producer = warmup_total // producers
+    warmup_per_consumer = warmup_total // consumers
+    timed_per_producer = timed_total // producers
+    timed_per_consumer = timed_total // consumers
+
+    q = queue_factory()
+    actual_slot_size = int(getattr(q, "slot_size", slot_size))
+    barrier = ctx.Barrier(producers + consumers, timeout=120.0)
+    timing_q = ctx.SimpleQueue()
+
+    processes = [
+        ctx.Process(
+            target=_consumer,
+            args=(
+                q,
+                warmup_per_consumer,
+                timed_per_consumer,
+                barrier,
+                timing_q,
+                pinned_cpus,
+                producers + idx,
+            ),
+        )
+        for idx in range(consumers)
+    ] + [
+        ctx.Process(
+            target=_producer,
+            args=(
+                q,
+                payload,
+                warmup_per_producer,
+                timed_per_producer,
+                barrier,
+                timing_q,
+                pinned_cpus,
+                idx,
+            ),
+        )
+        for idx in range(producers)
+    ]
+
+    try:
+        seconds = run_timed_workers(processes, timing_q)
+    finally:
+        close = getattr(q, "close", None)
+        if close is not None:
+            close()
+
+    return seconds, warmup_total, actual_slot_size
+
+
+def _bench_roundtrip_latency(
+    ctx: Any,
+    queue_factory: Callable[[], object],
+    warmup_count: int,
+    sample_count: int,
+    payload: object,
+    pinned_cpus: list[int] | None,
+    *,
+    idle_us: float = 0.0,
+) -> tuple[float, float, float]:
+    request_q = queue_factory()
+    response_q = queue_factory()
+    barrier = ctx.Barrier(2, timeout=120.0)
+    worker = ctx.Process(
+        target=_roundtrip_echo,
+        args=(request_q, response_q, warmup_count + sample_count, barrier, pinned_cpus, 1),
+    )
+
+    orig_affinity = None
+    if pinned_cpus and hasattr(os, "sched_getaffinity"):
+        orig_affinity = os.sched_getaffinity(0)
+
+    latencies_us: list[float] = []
+    idle_s = idle_us / 1_000_000.0 if idle_us > 0.0 else 0.0
+
+    try:
+        if pinned_cpus:
+            apply_worker_affinity(pinned_cpus, 0)
+        worker.start()
+        barrier.wait()
+        for idx in range(warmup_count + sample_count):
+            if idle_s > 0.0:
+                time.sleep(idle_s)
+            started_ns = time.perf_counter_ns()
+            request_q.put(payload)
+            response_q.get()
+            elapsed_us = (time.perf_counter_ns() - started_ns) / 1000.0
+            if idx >= warmup_count:
+                latencies_us.append(elapsed_us)
+
+        worker.join()
+        if worker.exitcode != 0:
+            raise RuntimeError(f"roundtrip worker exited with {worker.exitcode}")
+    finally:
+        if orig_affinity is not None and hasattr(os, "sched_setaffinity"):
+            os.sched_setaffinity(0, orig_affinity)
+        for q in (request_q, response_q):
+            close = getattr(q, "close", None)
+            if close is not None:
+                close()
+
+    return compute_latency_percentiles(latencies_us)
+
+
+def _select_roundtrip_counts(
+    throughput_msgs_per_s: float,
+    payload_size: int,
+    explicit_messages: int | None,
+    min_duration: float,
+    explicit_roundtrip: int | None,
+    explicit_parked: int | None,
+) -> tuple[int, int, int, int]:
+    is_tiny_smoke = (
+        min_duration <= 0.0 and explicit_messages is not None and explicit_messages <= 2_000
+    )
+
+    if explicit_roundtrip is not None:
+        rt_samples = explicit_roundtrip
+        rt_warmup = min(1_000, max(16, rt_samples // 10))
+    elif is_tiny_smoke:
+        assert explicit_messages is not None
+        rt_samples = max(4, min(explicit_messages, 64))
+        rt_warmup = min(rt_samples, 16)
+    else:
+        if throughput_msgs_per_s >= 1_000_000 and payload_size <= 16_384:
+            rt_samples = 100_000
+        elif throughput_msgs_per_s >= 100_000:
+            rt_samples = 25_000
+        else:
+            rt_samples = 5_000
+        if payload_size >= 65_536:
+            rt_samples = min(rt_samples, max(2_000, int(0.6 * throughput_msgs_per_s)))
+        rt_warmup = min(1_000, max(32, rt_samples // 10))
+
+    if explicit_parked is not None:
+        parked_samples = explicit_parked
+        parked_warmup = min(50, max(4, parked_samples // 10))
+    elif is_tiny_smoke:
+        assert explicit_messages is not None
+        parked_samples = max(4, min(explicit_messages, 16))
+        parked_warmup = min(parked_samples, 4)
+    else:
+        parked_samples = 500 if payload_size >= 262_144 else 1_000
+        parked_warmup = 50
+
+    return rt_warmup, rt_samples, parked_warmup, parked_samples
 
 
 def _bench_queue(
     queue_name: str,
     queue_factory: Callable[[], object],
     topology: str,
-    messages: int,
+    explicit_messages: int | None,
+    min_duration: float,
+    explicit_warmup: int | None,
     payload_size: int,
     capacity: int,
     slot_size: int,
+    payload_kind: str = "bytes",
+    start_method: str = "spawn",
+    explicit_roundtrip: int | None = None,
+    explicit_parked: int | None = None,
+    parked_idle_us: float = 300.0,
+    pinned_cpus: list[int] | None = None,
 ) -> BenchResult:
-    ctx = mp.get_context("spawn")
-    payload = b"x" * payload_size
-    if topology == "spsc":
-        producers = 1
-        consumers = 1
-    elif topology == "mpsc":
-        producers = 4
-        consumers = 1
-    elif topology == "mpmc":
-        producers = 4
-        consumers = 4
-    else:
-        raise ValueError(f"unknown topology {topology}")
+    ctx = mp.get_context(start_method)
+    payload = _make_payload(payload_kind, payload_size)
+    producers, consumers = validate_topology_counts(topology)
+    quantum = math.lcm(producers, consumers)
 
-    q = queue_factory()
-    actual_slot_size = int(getattr(q, "slot_size", slot_size))
-    per_producer = messages // producers
-    produced_total = per_producer * producers
-    per_consumer = produced_total // consumers
-    consumed_total = per_consumer * consumers
-    if consumed_total != produced_total:
-        raise ValueError("messages must divide evenly across producers and consumers")
+    def run_once(count: int) -> dict[str, Any]:
+        seconds, warmup_total, actual_slot_size = _measure_throughput_once(
+            ctx=ctx,
+            queue_factory=queue_factory,
+            producers=producers,
+            consumers=consumers,
+            capacity=capacity,
+            slot_size=slot_size,
+            payload=payload,
+            timed_total=count,
+            explicit_warmup=explicit_warmup,
+            pinned_cpus=pinned_cpus,
+        )
+        return {
+            "seconds": seconds,
+            "warmup_messages": warmup_total,
+            "slot_size": actual_slot_size,
+        }
 
-    start_event = ctx.Event()
-    ready_q = ctx.Queue()
-    consumer_processes = [
-        ctx.Process(target=_consumer, args=(q, per_consumer, start_event, ready_q))
-        for _ in range(consumers)
-    ]
-    producer_processes = [
-        ctx.Process(target=_producer, args=(q, payload, per_producer, start_event, ready_q))
-        for _ in range(producers)
-    ]
-
-    for process in consumer_processes:
-        process.start()
-    for process in producer_processes:
-        process.start()
-    _wait_for_ready(ready_q, len(consumer_processes) + len(producer_processes))
-    start = time.perf_counter()
-    start_event.set()
-    for process in producer_processes:
-        process.join()
-        if process.exitcode != 0:
-            raise RuntimeError(f"producer exited with {process.exitcode}")
-    for process in consumer_processes:
-        process.join()
-        if process.exitcode != 0:
-            raise RuntimeError(f"consumer exited with {process.exitcode}")
-    seconds = time.perf_counter() - start
-
-    close = getattr(q, "close", None)
-    if close is not None:
-        close()
-    ready_q.close()
-
-    latency_p50_us, latency_p99_us = _bench_latency(
-        queue_factory=queue_factory,
-        topology=topology,
-        messages=min(consumed_total, 5000),
+    messages, run_info = calibrate_and_run(
+        run_once,
+        explicit_messages=explicit_messages,
+        min_duration=min_duration,
+        quantum=quantum,
         payload_size=payload_size,
     )
-    roundtrip_p50_us, roundtrip_p99_us = _bench_roundtrip_latency(
+    seconds = float(run_info["seconds"])
+    warmup_messages = int(run_info["warmup_messages"])
+    actual_slot_size = int(run_info["slot_size"])
+    msgs_per_s = messages / seconds
+
+    rt_warmup, rt_samples, parked_warmup, parked_samples = _select_roundtrip_counts(
+        msgs_per_s,
+        payload_size,
+        explicit_messages,
+        min_duration,
+        explicit_roundtrip,
+        explicit_parked,
+    )
+    rt_p50, rt_p99, rt_p999 = _bench_roundtrip_latency(
+        ctx=ctx,
         queue_factory=queue_factory,
-        messages=min(consumed_total, 2000),
-        payload_size=payload_size,
+        warmup_count=rt_warmup,
+        sample_count=rt_samples,
+        payload=payload,
+        pinned_cpus=pinned_cpus,
+        idle_us=0.0,
+    )
+    park_p50, park_p99, park_p999 = _bench_roundtrip_latency(
+        ctx=ctx,
+        queue_factory=queue_factory,
+        warmup_count=parked_warmup,
+        sample_count=parked_samples,
+        payload=payload,
+        pinned_cpus=pinned_cpus,
+        idle_us=parked_idle_us,
     )
 
-    mib = (consumed_total * payload_size) / (1024 * 1024)
+    mib = (messages * payload_size) / (1024 * 1024)
+    gib = (messages * payload_size) / (1024 * 1024 * 1024)
     torch_queue, torch_version = _load_torch_info()
     return BenchResult(
         queue=queue_name,
         topology=topology,
+        payload_kind=payload_kind,
         payload_size=payload_size,
-        messages=consumed_total,
+        messages=messages,
+        warmup_messages=warmup_messages,
         producers=producers,
         consumers=consumers,
         capacity=capacity,
         slot_size=actual_slot_size,
         seconds=seconds,
-        messages_per_second=consumed_total / seconds,
+        messages_per_second=msgs_per_s,
+        ns_per_message=(seconds * 1e9) / messages,
         mib_per_second=mib / seconds,
-        latency_p50_us=latency_p50_us,
-        latency_p99_us=latency_p99_us,
-        roundtrip_p50_us=roundtrip_p50_us,
-        roundtrip_p99_us=roundtrip_p99_us,
+        gib_per_second=gib / seconds,
+        roundtrip_samples=rt_samples,
+        roundtrip_p50_us=rt_p50,
+        roundtrip_p99_us=rt_p99,
+        roundtrip_p999_us=rt_p999,
+        parked_idle_us=parked_idle_us,
+        parked_rtt_samples=parked_samples,
+        parked_rtt_p50_us=park_p50,
+        parked_rtt_p99_us=park_p99,
+        parked_rtt_p999_us=park_p999,
+        pinned_cpus=pinned_cpus,
+        cpu_brand=detect_cpu_brand(),
+        os_kernel=detect_os_kernel(),
         python_version=sys.version.split()[0],
         platform=platform.platform(),
         machine=platform.machine(),
-        start_method="spawn",
+        start_method=start_method,
         fast_multiprocessing_build_profile=fast_build_profile(),
         torch_available=torch_queue is not None,
         torch_version=torch_version,
     )
 
 
-def _bench_latency(
-    queue_factory: Callable[[], object],
+def _queue_factories(
+    capacity: int,
+    slot_size: int,
+    payload_size: int,
     topology: str,
-    messages: int,
-    payload_size: int,
-) -> tuple[float, float]:
-    ctx = mp.get_context("spawn")
-    if topology == "spsc":
-        producers = 1
-        consumers = 1
-    elif topology == "mpsc":
-        producers = 4
-        consumers = 1
-    elif topology == "mpmc":
-        producers = 4
-        consumers = 4
+    include_object_queue: bool = False,
+    payload_kind: str = "bytes",
+    start_method: str = "spawn",
+):
+    ctx = mp.get_context(start_method)
+    overhead = 4096 if payload_size >= 65_536 else 512
+    object_slot = max(slot_size, payload_size + overhead)
+    factories: list[tuple[str, Callable[[], object]]] = []
+    if payload_kind == "bytes":
+        factories.extend(
+            [
+                (
+                    "fast_multiprocessing.Queue",
+                    lambda: FastQueue(capacity=capacity, slot_size=slot_size),
+                ),
+                (
+                    "fast_multiprocessing.FixedQueue",
+                    lambda: FastFixedQueue(capacity=capacity, record_size=payload_size),
+                ),
+            ]
+        )
+        if topology == "spsc":
+            factories.append(
+                (
+                    "fast_multiprocessing.SpscQueue",
+                    lambda: FastSpscQueue(capacity=capacity, slot_size=slot_size),
+                )
+            )
+            factories.append(
+                (
+                    "fast_multiprocessing.FixedSpscQueue",
+                    lambda: FastFixedSpscQueue(capacity=capacity, record_size=payload_size),
+                )
+            )
+        if include_object_queue:
+            factories.append(
+                (
+                    "fast_multiprocessing.ObjectQueue",
+                    lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=False),
+                )
+            )
+            if topology == "spsc":
+                factories.append(
+                    (
+                        "fast_multiprocessing.ObjectQueue (spsc=True)",
+                        lambda: FastObjectQueue(
+                            capacity=capacity, slot_size=object_slot, spsc=True
+                        ),
+                    )
+                )
+    elif payload_kind in {"dict", "oob"}:
+        factories.append(
+            (
+                "fast_multiprocessing.ObjectQueue",
+                lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=False),
+            )
+        )
+        if topology == "spsc":
+            factories.append(
+                (
+                    "fast_multiprocessing.ObjectQueue (spsc=True)",
+                    lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=True),
+                )
+            )
     else:
-        raise ValueError(f"unknown topology {topology}")
+        raise ValueError(f"unknown payload_kind {payload_kind}")
 
-    per_producer = messages // producers
-    produced_total = per_producer * producers
-    per_consumer = produced_total // consumers
-    consumed_total = per_consumer * consumers
-    if consumed_total != produced_total:
-        raise ValueError("messages must divide evenly across producers and consumers")
-
-    q = queue_factory()
-    out = ctx.Queue()
-    start_event = ctx.Event()
-    ready_q = ctx.Queue()
-    consumer_processes = [
-        ctx.Process(
-            target=_latency_consumer,
-            args=(q, per_consumer, out, start_event, ready_q),
-        )
-        for _ in range(consumers)
-    ]
-    producer_processes = [
-        ctx.Process(
-            target=_latency_producer,
-            args=(q, payload_size, per_producer, start_event, ready_q),
-        )
-        for _ in range(producers)
-    ]
-
-    for process in consumer_processes:
-        process.start()
-    for process in producer_processes:
-        process.start()
-    _wait_for_ready(ready_q, len(consumer_processes) + len(producer_processes))
-    start_event.set()
-    for process in producer_processes:
-        process.join()
-        if process.exitcode != 0:
-            raise RuntimeError(f"latency producer exited with {process.exitcode}")
-    for process in consumer_processes:
-        process.join()
-        if process.exitcode != 0:
-            raise RuntimeError(f"latency consumer exited with {process.exitcode}")
-
-    latencies_us: list[float] = []
-    for _ in range(consumers):
-        latencies_us.extend(out.get(timeout=1))
-
-    close = getattr(q, "close", None)
-    if close is not None:
-        close()
-    ready_q.close()
-
-    latencies_us.sort()
-    p50 = statistics.median(latencies_us)
-    p99_index = min(len(latencies_us) - 1, max(0, int(len(latencies_us) * 0.99) - 1))
-    return p50, latencies_us[p99_index]
-
-
-def _bench_roundtrip_latency(
-    queue_factory: Callable[[], object],
-    messages: int,
-    payload_size: int,
-) -> tuple[float, float]:
-    ctx = mp.get_context("spawn")
-    request_q = queue_factory()
-    response_q = queue_factory()
-    payload = b"x" * payload_size
-    start_event = ctx.Event()
-    ready_q = ctx.Queue()
-    worker = ctx.Process(
-        target=_roundtrip_echo,
-        args=(request_q, response_q, messages, start_event, ready_q),
-    )
-    worker.start()
-    _wait_for_ready(ready_q, 1)
-    start_event.set()
-
-    latencies_us: list[float] = []
-    for _ in range(messages):
-        started_ns = time.perf_counter_ns()
-        request_q.put(payload)
-        response_q.get()
-        latencies_us.append((time.perf_counter_ns() - started_ns) / 1000.0)
-
-    worker.join()
-    if worker.exitcode != 0:
-        raise RuntimeError(f"roundtrip worker exited with {worker.exitcode}")
-
-    for q in (request_q, response_q):
-        close = getattr(q, "close", None)
-        if close is not None:
-            close()
-    ready_q.close()
-
-    latencies_us.sort()
-    p50 = statistics.median(latencies_us)
-    p99_index = min(len(latencies_us) - 1, max(0, int(len(latencies_us) * 0.99) - 1))
-    return p50, latencies_us[p99_index]
-
-
-def _queue_factories(capacity: int, slot_size: int, payload_size: int, topology: str):
-    ctx = mp.get_context("spawn")
-    factories: list[tuple[str, Callable[[], object]]] = [
-        (
-            "fast_multiprocessing.Queue",
-            lambda: FastQueue(capacity=capacity, slot_size=slot_size),
-        ),
-        (
-            "fast_multiprocessing.FixedQueue",
-            lambda: FastFixedQueue(capacity=capacity, record_size=payload_size),
-        ),
-    ]
-    if topology == "spsc":
-        factories.append(
-            (
-                "fast_multiprocessing.SpscQueue",
-                lambda: FastSpscQueue(capacity=capacity, slot_size=slot_size),
-            )
-        )
-        factories.append(
-            (
-                "fast_multiprocessing.FixedSpscQueue",
-                lambda: FastFixedSpscQueue(capacity=capacity, record_size=payload_size),
-            )
-        )
     factories.extend(
         [
             ("multiprocessing.Queue", lambda: ctx.Queue(maxsize=capacity)),
@@ -364,13 +527,36 @@ def _queue_factories(capacity: int, slot_size: int, payload_size: int, topology:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--messages", type=int, default=100_000)
+    parser.add_argument("--messages", type=int, default=None)
+    parser.add_argument("--min-duration", type=float, default=None)
+    parser.add_argument("--warmup-messages", type=int, default=None)
+    parser.add_argument("--roundtrip-messages", type=int, default=None)
+    parser.add_argument("--parked-roundtrip-messages", type=int, default=None)
+    parser.add_argument("--parked-idle-us", type=float, default=300.0)
+    parser.add_argument("--pin-cpus", type=str, default=None)
     parser.add_argument("--payload-size", type=int, default=1024)
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int, default=4096)
     parser.add_argument("--topology", choices=["spsc", "mpsc", "mpmc"], default="spsc")
+    parser.add_argument("--payload-kind", choices=["bytes", "dict", "oob"], default="bytes")
+    parser.add_argument(
+        "--start-method",
+        choices=["spawn", "fork", "forkserver"],
+        default="spawn",
+    )
+    parser.add_argument("--include-object-queue", action="store_true")
     parser.add_argument("--json-only", action="store_true")
     args = parser.parse_args()
+
+    if args.start_method not in mp.get_all_start_methods():
+        raise SystemExit(f"start method {args.start_method!r} is not supported on this platform")
+
+    explicit_messages, min_duration = resolve_duration_and_messages(
+        args.messages,
+        args.min_duration,
+        default_min_duration=1.0,
+    )
+    pinned_cpus = parse_pin_cpus(args.pin_cpus)
 
     records = [
         asdict(
@@ -378,10 +564,18 @@ def main() -> None:
                 name,
                 factory,
                 args.topology,
-                args.messages,
+                explicit_messages,
+                min_duration,
+                args.warmup_messages,
                 args.payload_size,
                 args.capacity,
                 args.slot_size,
+                payload_kind=args.payload_kind,
+                start_method=args.start_method,
+                explicit_roundtrip=args.roundtrip_messages,
+                explicit_parked=args.parked_roundtrip_messages,
+                parked_idle_us=args.parked_idle_us,
+                pinned_cpus=pinned_cpus,
             )
         )
         for name, factory in _queue_factories(
@@ -389,6 +583,9 @@ def main() -> None:
             args.slot_size,
             args.payload_size,
             args.topology,
+            include_object_queue=args.include_object_queue,
+            payload_kind=args.payload_kind,
+            start_method=args.start_method,
         )
     ]
 
@@ -399,20 +596,22 @@ def main() -> None:
     print(json.dumps(records, indent=2, sort_keys=True))
     print()
     print(
-        f"{'queue':34} {'msgs/s':>14} {'MiB/s':>12} "
-        f"{'p50 us':>12} {'p99 us':>12} "
-        f"{'rt p50 us':>12} {'rt p99 us':>12} {'seconds':>10}"
+        f"{'queue':44} {'msgs/s':>13} {'ns/msg':>10} {'GiB/s':>8} "
+        f"{'rt p50':>9} {'rt p99':>9} {'rt p99.9':>10} "
+        f"{'park p50':>10} {'park p99':>10} {'seconds':>9}"
     )
     for record in records:
         print(
-            f"{record['queue']:34} "
-            f"{record['messages_per_second']:14.0f} "
-            f"{record['mib_per_second']:12.2f} "
-            f"{record['latency_p50_us']:12.2f} "
-            f"{record['latency_p99_us']:12.2f} "
-            f"{record['roundtrip_p50_us']:12.2f} "
-            f"{record['roundtrip_p99_us']:12.2f} "
-            f"{record['seconds']:10.4f}"
+            f"{record['queue']:44} "
+            f"{record['messages_per_second']:13.0f} "
+            f"{record['ns_per_message']:10.1f} "
+            f"{record['gib_per_second']:8.3f} "
+            f"{record['roundtrip_p50_us']:9.2f} "
+            f"{record['roundtrip_p99_us']:9.2f} "
+            f"{record['roundtrip_p999_us']:10.2f} "
+            f"{record['parked_rtt_p50_us']:10.2f} "
+            f"{record['parked_rtt_p99_us']:10.2f} "
+            f"{record['seconds']:9.4f}"
         )
 
 

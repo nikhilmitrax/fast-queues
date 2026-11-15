@@ -1,0 +1,96 @@
+name: Benchmarks
+
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        type: string
+        default: "3"
+        description: "Repeats per workload"
+      workloads:
+        type: string
+        default: ""
+        description: "Optional comma-separated workload names (empty runs full release matrix)"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          architecture: x64
+      - run: rustup toolchain install stable --profile minimal
+      - run: |
+          python -m pip install --upgrade pip
+          python -m pip install "maturin>=1.8,<2"
+      - run: python -m maturin develop --release --locked
+      - name: Verify release build and log runner hardware
+        run: |
+          python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+          uname -a
+          lscpu || true
+          df -h /dev/shm || true
+      - name: Run Linux benchmark matrix
+        run: |
+          rm -f benchmarks/results/release-*.json
+          if [ -n "${{ inputs.workloads }}" ]; then
+            python benchmarks/run_release_matrix.py "${{ inputs.repeats }}" "${{ inputs.workloads }}"
+          else
+            python benchmarks/run_release_matrix.py "${{ inputs.repeats }}"
+          fi
+      - name: Summarize Linux benchmark results
+        run: |
+          python - <<'PY'
+          import glob
+          import json
+          import os
+          from pathlib import Path
+
+          files = sorted(glob.glob("benchmarks/results/release-*.json"))
+          lines = ["## Linux x86_64 Benchmarks", ""]
+          if files:
+              sample = json.loads(Path(files[0]).read_text(encoding="utf-8"))
+              lines.append(
+                  f"- CPU: `{sample.get('cpu_brand')}` | Kernel: `{sample.get('os_kernel')}` | "
+                  f"Platform: `{sample.get('platform')}` | Python: `{sample.get('python')}` | Repeats: `{sample.get('repeats')}`"
+              )
+              lines.append("")
+          for path_str in files:
+              name = Path(path_str).name
+              doc = json.loads(Path(path_str).read_text(encoding="utf-8"))
+              lines.append(f"### `{name}`")
+              for entry in doc.get("summary", []):
+                  ident = " ".join(
+                      f"{k}={entry[k]}"
+                      for k in ("queue", "topology", "mode", "send_mode", "receive_mode", "payload_kind", "payload_size")
+                      if k in entry
+                  )
+                  metrics = entry.get("metrics", {})
+                  parts = []
+                  for mk in ("messages_per_second", "gib_per_second", "roundtrip_p50_us", "parked_rtt_p50_us", "cpu_percent_of_one_core"):
+                      if mk in metrics:
+                          parts.append(f"{mk}={metrics[mk]['median']:.3g}")
+                  lines.append(f"- {ident}: {', '.join(parts)}")
+              lines.append("")
+          summary_text = "\n".join(lines) + "\n"
+          print(summary_text)
+          step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if step_summary:
+              with open(step_summary, "a", encoding="utf-8") as fh:
+                  fh.write(summary_text)
+          PY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmarks-linux-x86_64
+          path: benchmarks/results/release-*.json
+          if-no-files-found: error

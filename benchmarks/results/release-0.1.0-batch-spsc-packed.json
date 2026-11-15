@@ -1,0 +1,233 @@
+{
+  "command": "python benchmarks/bench_batch.py --queue spsc --mode packed --payload-size 64 --slot-size 64 --min-duration 1.0 --capacity 16384 --batch-size 8192",
+  "cpu_brand": "Apple M4 Pro",
+  "machine": "arm64",
+  "os_kernel": "Darwin 27.2.0",
+  "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+  "python": "3.13.13",
+  "repeats": 5,
+  "runs": [
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "Apple M4 Pro",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 60.90594699207595,
+        "machine": "arm64",
+        "messages": 1191714816,
+        "messages_per_second": 1021832228.3706084,
+        "mib_per_second": 62367.68971988577,
+        "mode": "packed",
+        "ns_per_message": 0.9786342339138964,
+        "os_kernel": "Darwin 27.2.0",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "seconds": 1.166252916,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "Apple M4 Pro",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 61.09544970692355,
+        "machine": "arm64",
+        "messages": 1169571840,
+        "messages_per_second": 1025011556.3501931,
+        "mib_per_second": 62561.74049988972,
+        "mode": "packed",
+        "ns_per_message": 0.9755987567210921,
+        "os_kernel": "Darwin 27.2.0",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "seconds": 1.141032833,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "Apple M4 Pro",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 61.01042060700472,
+        "machine": "arm64",
+        "messages": 1184866304,
+        "messages_per_second": 1023585004.7745693,
+        "mib_per_second": 62474.67070157283,
+        "mode": "packed",
+        "ns_per_message": 0.9769584307462928,
+        "os_kernel": "Darwin 27.2.0",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "seconds": 1.157565125,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "Apple M4 Pro",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 61.45046342013151,
+        "machine": "arm64",
+        "messages": 1178976256,
+        "messages_per_second": 1030967698.0996451,
+        "mib_per_second": 62925.27454221467,
+        "mode": "packed",
+        "ns_per_message": 0.9699624943082823,
+        "os_kernel": "Darwin 27.2.0",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "seconds": 1.14356275,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 8192,
+        "capacity": 16384,
+        "consumers": 1,
+        "cpu_brand": "Apple M4 Pro",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 61.79080825192049,
+        "machine": "arm64",
+        "messages": 1198530560,
+        "messages_per_second": 1036677736.8570524,
+        "mib_per_second": 63273.78764996658,
+        "mode": "packed",
+        "ns_per_message": 0.9646199242512431,
+        "os_kernel": "Darwin 27.2.0",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "producer_claim_limit": null,
+        "producers": 1,
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "seconds": 1.156126458,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "spsc",
+        "warmup_messages": 16384
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "batch_size": 8192,
+      "capacity": 16384,
+      "metrics": {
+        "gib_per_second": {
+          "iqr": 0.4400428131267944,
+          "max": 61.79080825192049,
+          "mean": 61.25061779561124,
+          "median": 61.09544970692355,
+          "min": 60.90594699207595,
+          "q25": 61.01042060700472,
+          "q75": 61.45046342013151
+        },
+        "messages": {
+          "iqr": 12738560.0,
+          "max": 1198530560.0,
+          "mean": 1184731955.2,
+          "median": 1184866304.0,
+          "min": 1169571840.0,
+          "q25": 1178976256.0,
+          "q75": 1191714816.0
+        },
+        "messages_per_second": {
+          "iqr": 7382693.325075865,
+          "max": 1036677736.8570524,
+          "mean": 1027614844.8904136,
+          "median": 1025011556.3501931,
+          "min": 1021832228.3706084,
+          "q25": 1023585004.7745693,
+          "q75": 1030967698.0996451
+        },
+        "mib_per_second": {
+          "iqr": 450.60384064183745,
+          "max": 63273.78764996658,
+          "mean": 62720.63262270591,
+          "median": 62561.74049988972,
+          "min": 62367.68971988577,
+          "q25": 62474.67070157283,
+          "q75": 62925.27454221467
+        },
+        "ns_per_message": {
+          "iqr": 0.006995936438010553,
+          "max": 0.9786342339138964,
+          "mean": 0.9731547679881614,
+          "median": 0.9755987567210921,
+          "min": 0.9646199242512431,
+          "q25": 0.9699624943082823,
+          "q75": 0.9769584307462928
+        },
+        "seconds": {
+          "iqr": 0.014002375000000011,
+          "max": 1.166252916,
+          "mean": 1.1529080164,
+          "median": 1.156126458,
+          "min": 1.141032833,
+          "q25": 1.14356275,
+          "q75": 1.157565125
+        },
+        "warmup_messages": {
+          "iqr": 0.0,
+          "max": 16384.0,
+          "mean": 16384.0,
+          "median": 16384.0,
+          "min": 16384.0,
+          "q25": 16384.0,
+          "q75": 16384.0
+        }
+      },
+      "mode": "packed",
+      "payload_size": 64,
+      "queue": "fast_multiprocessing.SpscQueue",
+      "repeats": 5,
+      "slot_size": 64,
+      "topology": "spsc"
+    }
+  ]
+}

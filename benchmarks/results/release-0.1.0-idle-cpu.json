@@ -1,0 +1,533 @@
+{
+  "command": "python benchmarks/bench_idle_cpu.py --duration 3.0 --timeout 0.5",
+  "cpu_brand": "Apple M4 Pro",
+  "machine": "arm64",
+  "os_kernel": "Darwin 27.2.0",
+  "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+  "python": "3.13.13",
+  "repeats": 5,
+  "runs": [
+    [
+      {
+        "child_cpu_s": 0.008343999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.277805669238775,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0035384169314057
+      },
+      {
+        "child_cpu_s": 0.011530999999999996,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3838275063485148,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0042140829609707
+      },
+      {
+        "child_cpu_s": 0.012353000000000003,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.4110846030442643,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.004977541975677
+      },
+      {
+        "child_cpu_s": 0.011165999999999994,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3716865976099264,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0041438329499215
+      },
+      {
+        "child_cpu_s": 0.012081999999999996,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.40210930995161703,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0046556249726564
+      },
+      {
+        "child_cpu_s": 0.0008219999999999963,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.027305571644767962,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0103746249806136
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.01115,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.37132594937251845,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0027527079219
+      },
+      {
+        "child_cpu_s": 0.012023999999999996,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.40049647934170224,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.002273582969792
+      },
+      {
+        "child_cpu_s": 0.011913000000000002,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3965098886109351,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.004464791971259
+      },
+      {
+        "child_cpu_s": 0.011376999999999998,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.37885280725083353,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0030132500687614
+      },
+      {
+        "child_cpu_s": 0.013249999999999994,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.441049858432473,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0041955000488088
+      },
+      {
+        "child_cpu_s": 0.001018999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.033842988874157494,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0109633749816567
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.011831999999999995,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.39371964693347355,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0051840420346707
+      },
+      {
+        "child_cpu_s": 0.011266999999999998,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3750167306400719,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.004399291938171
+      },
+      {
+        "child_cpu_s": 0.011427999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3805061622720063,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0033679170301184
+      },
+      {
+        "child_cpu_s": 0.011484000000000005,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3820162034859126,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0061552089173347
+      },
+      {
+        "child_cpu_s": 0.012405000000000001,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.41302510716777685,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.003449375042692
+      },
+      {
+        "child_cpu_s": 0.0011599999999999978,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.03852058269742204,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.011377084068954
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.011715999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3901593655802028,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.002875500009395
+      },
+      {
+        "child_cpu_s": 0.011344000000000002,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3777891674053446,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0027329999720678
+      },
+      {
+        "child_cpu_s": 0.011557000000000001,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3847054799707674,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0041162919951603
+      },
+      {
+        "child_cpu_s": 0.011377000000000002,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3786624470631715,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.004522916977294
+      },
+      {
+        "child_cpu_s": 0.011649999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.38779407336768607,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.004171749926172
+      },
+      {
+        "child_cpu_s": 0.0008459999999999978,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.028114641212269337,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0091082920553163
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.011846000000000004,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.394213640862769,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.0049695830093697
+      },
+      {
+        "child_cpu_s": 0.011599999999999996,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.3861273754314221,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.004190000006929
+      },
+      {
+        "child_cpu_s": 0.011852999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.39463078400837526,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0035669999197125
+      },
+      {
+        "child_cpu_s": 0.011647999999999999,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.38763090894356605,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0049203330418095
+      },
+      {
+        "child_cpu_s": 0.011716000000000004,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.39013505966093315,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.003062583040446
+      },
+      {
+        "child_cpu_s": 0.0009049999999999978,
+        "cpu_brand": "Apple M4 Pro",
+        "cpu_percent_of_one_core": 0.030049873665502838,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "arm64",
+        "os_kernel": "Darwin 27.2.0",
+        "platform": "macOS-27.2-arm64-arm-64bit-Mach-O",
+        "python_version": "3.13.13",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.011659916024655
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.022393697560955106,
+          "max": 0.394213640862769,
+          "mean": 0.36544485439754776,
+          "median": 0.3901593655802028,
+          "min": 0.277805669238775,
+          "q25": 0.37132594937251845,
+          "q75": 0.39371964693347355
+        }
+      },
+      "queue": "fast_multiprocessing.Queue",
+      "repeats": 5
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.008338208026077543,
+          "max": 0.40049647934170224,
+          "mean": 0.3846514518334111,
+          "median": 0.3838275063485148,
+          "min": 0.3750167306400719,
+          "q25": 0.3777891674053446,
+          "q75": 0.3861273754314221
+        }
+      },
+      "queue": "fast_multiprocessing.FixedQueue",
+      "repeats": 5
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.011804408640167685,
+          "max": 0.4110846030442643,
+          "mean": 0.39348738358126967,
+          "median": 0.39463078400837526,
+          "min": 0.3805061622720063,
+          "q25": 0.3847054799707674,
+          "q75": 0.3965098886109351
+        }
+      },
+      "queue": "fast_multiprocessing.SpscQueue",
+      "repeats": 5
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.0033537564227411054,
+          "max": 0.38763090894356605,
+          "mean": 0.379769792870682,
+          "median": 0.37885280725083353,
+          "min": 0.3716865976099264,
+          "q25": 0.3786624470631715,
+          "q75": 0.3820162034859126
+        }
+      },
+      "queue": "fast_multiprocessing.FixedSpscQueue",
+      "repeats": 5
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.022890047506843703,
+          "max": 0.441049858432473,
+          "mean": 0.4068226817160972,
+          "median": 0.40210930995161703,
+          "min": 0.38779407336768607,
+          "q25": 0.39013505966093315,
+          "q75": 0.41302510716777685
+        }
+      },
+      "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+      "repeats": 5
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.005728347661888157,
+          "max": 0.03852058269742204,
+          "mean": 0.03156673161882394,
+          "median": 0.030049873665502838,
+          "min": 0.027305571644767962,
+          "q25": 0.028114641212269337,
+          "q75": 0.033842988874157494
+        }
+      },
+      "queue": "multiprocessing.Queue",
+      "repeats": 5
+    }
+  ]
+}

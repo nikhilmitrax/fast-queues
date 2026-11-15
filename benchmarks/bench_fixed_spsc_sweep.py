@@ -2,24 +2,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from dataclasses import asdict
+from pathlib import Path
 
-from fast_multiprocessing import FixedSpscQueue
+_REPO_ROOT = str(Path(__file__).resolve().parents[1])
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
-try:
-    from bench_batch import _bench_mode
-except ModuleNotFoundError:
-    from benchmarks.bench_batch import _bench_mode
-
+from benchmarks._common import parse_pin_cpus, resolve_duration_and_messages  # noqa: E402
+from benchmarks.bench_batch import _bench_mode  # noqa: E402
+from fast_multiprocessing import FixedSpscQueue  # noqa: E402
 
 SWEEP_MODES = (
-    "batch_from_bytes_fixed_into_count_unchecked",
-    "batch_from_bytes_fixed_into_lengths",
-    "batch_from_fixed_into_count_unchecked",
-    "batch_from_into_lengths",
-    "batch_repeated_fixed_into_lengths",
-    "batch_repeated_fixed_into_count_unchecked",
-    "batch_repeated_fixed_into_lengths_unchecked",
+    "packed",
+    "packed_unchecked",
+    "packed_lengths",
+    "packed_buffer",
 )
 
 
@@ -56,14 +55,17 @@ def _parse_modes(value: str) -> list[str]:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--messages", type=int, default=10_000_000)
+    parser.add_argument("--messages", type=int, default=None)
+    parser.add_argument("--min-duration", type=float, default=None)
+    parser.add_argument("--warmup-messages", type=int, default=None)
+    parser.add_argument("--pin-cpus", type=str, default=None)
     parser.add_argument("--payload-size", type=int, default=64)
     parser.add_argument("--capacities", default="4096,8192,16384")
     parser.add_argument("--batch-sizes", default="512,1024,2048,4096")
     parser.add_argument(
         "--mode",
         choices=SWEEP_MODES,
-        default="batch_from_bytes_fixed_into_count_unchecked",
+        default="packed",
     )
     parser.add_argument(
         "--modes",
@@ -72,10 +74,15 @@ def main() -> None:
     parser.add_argument("--json-only", action="store_true")
     args = parser.parse_args()
 
-    if args.messages <= 0:
-        raise ValueError("messages must be greater than 0")
     if args.payload_size <= 0:
         raise ValueError("payload_size must be greater than 0")
+
+    explicit_messages, min_duration = resolve_duration_and_messages(
+        args.messages,
+        args.min_duration,
+        default_min_duration=0.5,
+    )
+    pinned_cpus = parse_pin_cpus(args.pin_cpus)
 
     capacities = _parse_int_list(args.capacities, "capacities")
     batch_sizes = _parse_int_list(args.batch_sizes, "batch_sizes")
@@ -90,12 +97,15 @@ def main() -> None:
                 ),
                 mode,
                 "spsc",
-                args.messages,
+                explicit_messages,
                 args.payload_size,
                 batch_size,
                 capacity,
                 args.payload_size,
                 None,
+                min_duration=min_duration,
+                explicit_warmup=args.warmup_messages,
+                pinned_cpus=pinned_cpus,
             )
         )
         for mode in modes
@@ -109,13 +119,17 @@ def main() -> None:
 
     print(json.dumps(records, indent=2, sort_keys=True))
     print()
-    print(f"{'capacity':>10} {'batch':>8} {'msgs/s':>14} {'MiB/s':>12} {'seconds':>10}")
+    print(
+        f"{'mode':20} {'capacity':>10} {'batch':>8} {'msgs/s':>14} "
+        f"{'GiB/s':>8} {'seconds':>10}"
+    )
     for record in records:
         print(
+            f"{record['mode']:20} "
             f"{record['capacity']:10} "
             f"{record['batch_size']:8} "
             f"{record['messages_per_second']:14.0f} "
-            f"{record['mib_per_second']:12.2f} "
+            f"{record['gib_per_second']:8.3f} "
             f"{record['seconds']:10.4f}"
         )
 

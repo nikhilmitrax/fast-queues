@@ -17,19 +17,89 @@ env:
 
 jobs:
   rust:
-    runs-on: macos-15
-    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - run: rustup toolchain install stable --profile minimal --component rustfmt
-      - run: cargo fmt --check
-      - run: cargo test --locked -- --nocapture
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: rustup toolchain install nightly --profile minimal --component miri,rust-src --allow-downgrade
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable clippy --locked --no-default-features --all-targets -- -D warnings
+      - run: cargo +stable test --locked -- --nocapture
+      - run: cargo +nightly miri test --no-default-features
+      - env:
+          RUSTFLAGS: --cfg loom
+        run: cargo +stable test --locked --no-default-features --release loom
       - run: python scripts/check_release.py
 
-  wheels:
+  python-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group dev
+      - run: python -m maturin develop --release --locked
+      - run: python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+      - env:
+          HYPOTHESIS_PROFILE: ci
+        run: python -m pytest -v
+      - run: python -m mypy.stubtest fast_multiprocessing._rust
+      - run: python -m mypy
+      - run: python examples/spawn_queue.py
+      - run: python examples/fixed_spsc_batch.py
+
+  wheels-linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+          architecture: x64
+      - uses: PyO3/maturin-action@v1
+        with:
+          target: x86_64-unknown-linux-gnu
+          args: --release --locked --out dist --interpreter python${{ matrix.python }}
+          manylinux: 2_28
+      - run: python -m pip install twine "pytest>=8" "hypothesis>=6.100" "mypy>=1.11"
+      - run: python -m twine check dist/*
+      - run: python -m pip install --no-deps dist/*.whl
+      - run: python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+      - env:
+          HYPOTHESIS_PROFILE: ci
+        run: python -m pytest -v
+      - run: python -m mypy.stubtest fast_multiprocessing._rust
+      - run: python examples/spawn_queue.py
+      - run: python examples/fixed_spsc_batch.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-wheel-linux-x86_64-${{ matrix.python }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  wheels-macos-arm64:
     runs-on: macos-15
     timeout-minutes: 20
     strategy:
@@ -43,31 +113,34 @@ jobs:
           python-version: ${{ matrix.python }}
           architecture: arm64
       - run: rustup toolchain install stable --profile minimal
-      - run: python -m pip install "maturin>=1.8,<2" twine
+      - run: python -m pip install "maturin>=1.8,<2" twine "pytest>=8" "hypothesis>=6.100" "mypy>=1.11"
       - run: python -m maturin build --release --locked --out dist --interpreter python
       - run: python -m twine check dist/*
       - run: python -m pip install --no-deps dist/*.whl
       - run: python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
-      - run: python -m unittest discover -s tests -p 'test*.py' -v
+      - env:
+          HYPOTHESIS_PROFILE: ci
+        run: python -m pytest -v
+      - run: python -m mypy.stubtest fast_multiprocessing._rust
       - run: python examples/spawn_queue.py
       - run: python examples/fixed_spsc_batch.py
       - uses: actions/upload-artifact@v7
         with:
-          name: release-wheel-${{ matrix.python }}
+          name: release-wheel-macos-arm64-${{ matrix.python }}
           path: dist/*.whl
           if-no-files-found: error
 
   sdist:
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-          architecture: arm64
+          architecture: x64
       - run: rustup toolchain install stable --profile minimal
-      - run: python -m pip install "maturin>=1.8,<2" twine
+      - run: python -m pip install "maturin>=1.8,<2" twine "pytest>=8" "hypothesis>=6.100" "mypy>=1.11"
       - run: python -m maturin sdist --out dist
       - run: python -m twine check dist/*
       - name: Build and install from the source archive
@@ -76,11 +149,14 @@ jobs:
           python -m pip install --no-deps rebuilt/*.whl
           python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
       - name: Run the tests shipped in the source archive
+        env:
+          HYPOTHESIS_PROFILE: ci
         run: |
           mkdir sdist-check
           tar -xzf dist/*.tar.gz -C sdist-check
           cd sdist-check/*
-          python -m unittest discover -s tests -p 'test*.py' -v
+          python -m pytest -v
+          python -m mypy.stubtest fast_multiprocessing._rust
           python examples/spawn_queue.py
           python examples/fixed_spsc_batch.py
       - uses: actions/upload-artifact@v7

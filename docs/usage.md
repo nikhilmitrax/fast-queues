@@ -1,55 +1,37 @@
 # Usage Guide
 
-This guide covers the public queue families, process sharing, buffer layouts,
-batch semantics, tuning, and lifecycle rules for `fast-multiprocessing`
-0.1.
+This guide covers the public queue classes, process sharing, buffer protocols,
+packed batching, zero-copy slot claims, `ObjectQueue`, tuning, and lifecycle
+semantics for `fast-multiprocessing`.
 
-## Core Model
+## Queue Classes
 
-Every queue owns a fixed-capacity POSIX shared-memory ring. `capacity`
-is the number of records in the ring, not a byte count.
+Every native queue owns a fixed-capacity, power-of-two POSIX shared-memory ring
+(`capacity` is a slot count, not a byte count; MPMC queues require
+`capacity >= 2`, while SPSC queues support `capacity >= 1`).
 
-Variable-record queues reserve `slot_size` bytes for each record and
-accept messages from zero through `slot_size` bytes. Fixed-record
-queues require every message to contain exactly `record_size` bytes.
+| Class | Concurrency | Payload rule | Zero-copy claims |
+| --- | --- | --- | --- |
+| `Queue(capacity=4096, slot_size=4096, producer_claim_limit=None)` | MPMC | `0 ..= slot_size` bytes | `claim_get` |
+| `FixedQueue(capacity=4096, record_size=64, producer_claim_limit=None, *, slot_size=None)` | MPMC | Exactly `record_size` bytes | `claim_get` |
+| `SpscQueue(capacity=4096, slot_size=4096)` | SPSC | `0 ..= slot_size` bytes | `claim_get`, `claim_put` |
+| `FixedSpscQueue(capacity=4096, record_size=64, *, slot_size=None)` | SPSC | Exactly `record_size` bytes | `claim_get`, `claim_put` |
+| `ObjectQueue(capacity=512, slot_size=65536, *, spsc=False, producer_claim_limit=None)` | MPMC or SPSC | Pickled object `<= slot_size` | Used internally |
 
-| Class | Concurrency | Record size |
-| --- | --- | --- |
-| `Queue` | Multiple producers, multiple consumers | Variable |
-| `FixedQueue` | Multiple producers, multiple consumers | Fixed |
-| `SpscQueue` | One producer, one consumer | Variable |
-| `FixedSpscQueue` | One producer, one consumer | Fixed |
+Both `FixedQueue` and `FixedSpscQueue` accept `slot_size=` as a keyword alias
+for `record_size` so factory code can instantiate any queue class uniformly.
 
-Use an SPSC class only when the entire lifetime of the queue has exactly one
-producer and one consumer. The implementation intentionally does not add
-ownership checks to that hot path.
+All queues support the context-manager protocol (`with Queue(...) as q:`),
+`capacity`, `slot_size`, `closed`, `qsize()`, `empty()`, `full()`, and
+`close()`.
 
-## Installation
+## Sharing Queues Across Processes
 
-Install a release wheel:
-
-```bash
-python -m pip install fast-multiprocessing
-```
-
-Or build from source with a Rust toolchain:
-
-```bash
-python -m pip install .
-```
-
-The validated release matrix is CPython 3.11-3.14 on macOS 11 or newer on Apple
-Silicon.
-
-## Sharing a Queue With Spawned Processes
-
-Queue objects implement Python pickling by passing a shared-memory descriptor to
-the child. Keep the creator process and its queue object alive until every child
-has attached.
+Queue handles pickle a lightweight shared-memory descriptor. Keep the parent's
+queue handle open until spawned workers have started and attached.
 
 ```python
 import multiprocessing as mp
-
 from fast_multiprocessing import Queue
 
 
@@ -59,343 +41,246 @@ def produce(queue: Queue, count: int) -> None:
 
 
 if __name__ == "__main__":
-    context = mp.get_context("spawn")
-    queue = Queue(capacity=1024, slot_size=8)
-    child = context.Process(target=produce, args=(queue, 100))
-    child.start()
-
-    try:
-        values = [
-            int.from_bytes(queue.get(timeout=5.0), "little")
-            for _ in range(100)
-        ]
+    ctx = mp.get_context("spawn")
+    with Queue(capacity=1024, slot_size=8) as queue:
+        child = ctx.Process(target=produce, args=(queue, 100))
+        child.start()
+        values = [int.from_bytes(queue.get(timeout=5.0), "little") for _ in range(100)]
         child.join(5.0)
-        if child.exitcode != 0:
-            raise RuntimeError(f"producer exited with {child.exitcode}")
-        assert values == list(range(100))
-    finally:
-        if child.is_alive():
-            child.terminate()
-            child.join()
-        queue.close()
+        assert child.exitcode == 0 and values == list(range(100))
 ```
 
-A runnable version is in
-[`examples/spawn_queue.py`](../examples/spawn_queue.py).
+Note that `close()` sets a shared flag visible to all attached processes:
+producers fail immediately with `RuntimeError("queue is closed")`, while
+consumers drain any messages already in the ring before raising `RuntimeError`.
+A producer can therefore signal end-of-stream with `put(...)` followed by
+`close()`: every message published before `close()` is still delivered.
 
-Do not call `close()` in a child while other processes still need the
-queue. Closing one handle marks the shared queue closed for all handles.
+On the MPMC queues (`Queue`, `FixedQueue`, and `ObjectQueue(spsc=False)`), call
+`close()` only after every producer's `put()` has returned. A `put()` that is
+still in flight when another process closes the queue may publish its message
+after a consumer has already received `RuntimeError` and stopped reading.
 
-## Constructors
+### Shared-memory lifetime and sizing
+
+- Each queue is a POSIX shared-memory segment of roughly
+  `capacity * slot_size` bytes (plus per-slot metadata on MPMC queues). The
+  segment is unlinked when the creating process drops its handle.
+- Segments are **not** cleaned up if the creating process exits without running
+  destructors: `SIGKILL`, crashes, and `os._exit()`. `multiprocessing` worker
+  processes exit through `os._exit()`, so create queues in the long-lived
+  parent rather than inside workers. On Linux, leaked segments appear under
+  `/dev/shm/fmp_*` and can be removed manually. On macOS they are not visible in
+  the filesystem and persist until reboot.
+- On Linux the segment is fully reserved with `posix_fallocate` at creation, so
+  an undersized `/dev/shm` raises `RuntimeError` instead of crashing later with
+  `SIGBUS`. Docker's default `/dev/shm` is 64 MiB; raise it with
+  `--shm-size` (or a Kubernetes `emptyDir` with `medium: Memory`) for large rings.
+
+`spawn`, `forkserver` (Linux default on Python 3.14+), and `fork` (Linux
+default on Python 3.11-3.13) are all supported: `spawn` and `forkserver` attach
+via lightweight shared-memory descriptors, while `fork` inherits the
+`MAP_SHARED` ring directly with `owner_pid` unlink protection and shared-header
+cursors.
+
+## Single-Message Operations
 
 ```python
-from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue
+queue.put(data, block=True, timeout=None) -> None
+queue.put_nowait(data) -> None
 
-general = Queue(
-    capacity=4096,
-    slot_size=4096,
-    producer_claim_limit=None,
-)
-fixed = FixedQueue(
-    capacity=4096,
-    record_size=64,
-    producer_claim_limit=None,
-)
-variable_spsc = SpscQueue(capacity=4096, slot_size=4096)
-fixed_spsc = FixedSpscQueue(capacity=4096, record_size=64)
+queue.get(block=True, timeout=None) -> bytes
+queue.get_nowait() -> bytes
+
+queue.get_into(buffer, block=True, timeout=None) -> int
 ```
 
-`producer_claim_limit` applies only to `Queue` and
-`FixedQueue`. The default `None` selects an internal
-automatic cap for blocking batch claims. Leave it at `None` unless a
-representative MPSC benchmark demonstrates a better value.
+- `put()` / `put_nowait()` accept `bytes` (via an exact `PyBytes` pointer fast
+  path) **or** any C-contiguous buffer-protocol object (`bytearray`,
+  `memoryview`, `array`, `numpy.ndarray`) without allocating an intermediate
+  `bytes` copy.
+- `get_into()` copies the next message into a writable C-contiguous buffer and
+  returns the payload byte length. If `buffer` is smaller than the queued
+  message, `ValueError` is raised **without** dropping the message from the
+  queue.
 
-Each class exposes `capacity` and `slot_size`. Fixed-record
-classes also expose `record_size`. MPMC classes expose the configured
-`producer_claim_limit`.
+## Blocking, Non-blocking, Timeouts & Signals
 
-## Single-Message APIs
+- `block=True, timeout=None`: spins briefly in user space (`pause` on x86-64,
+  `isb sy` on ARM64) and then parks in the OS kernel (`SYS_futex` on Linux
+  x86-64, `os_sync_wait_on_address` / `__ulock_wait` on macOS) at ~0% CPU.
+- `block=True, timeout=seconds`: raises `queue.Full` or `queue.Empty` on
+  expiration.
+- `block=False` (or `put_nowait` / `get_nowait`): attempts immediately (ignoring
+  `timeout`) and raises `queue.Full` or `queue.Empty`.
+- Blocked `put()` / `get()` calls check Python signals periodically and respond
+  promptly to `Ctrl-C` (`KeyboardInterrupt`).
 
-Use `put()` and `get()` for the simplest byte-oriented
-interface:
+## Sequence Batching (`put_many` / `get_many`)
 
 ```python
-from fast_multiprocessing import Queue
-
-queue = Queue(capacity=128, slot_size=1024)
-try:
-    queue.put(b"request")
-    response = queue.get()
-    assert response == b"request"
-finally:
-    queue.close()
+sent = queue.put_many(messages, block=True, timeout=None) -> int
+items = queue.get_many(max_messages, block=True, timeout=None) -> list[bytes]
 ```
 
-`put()` accepts `bytes`. `put_from()` accepts
-Python buffer-protocol objects and can avoid allocating an intermediate
-`bytes` object:
+- `put_many()` accepts any `list`, `tuple`, or iterable of `bytes` or contiguous
+  buffers (automatically accelerating repeated references such as `[payload] * n`).
+- When `block=False`, `put_many()` enqueues as many messages as currently fit
+  (`1..=len(messages)`) and returns that count, raising `queue.Full` (with
+  `exc.sent == 0`) only if zero slots were free.
+- When `block=True` raises `queue.Full`, `RuntimeError`, or `KeyboardInterrupt`
+  after a partial `put_many()` / `put_batch()`, `exc.sent` records the number
+  of items already enqueued.
+- `get_many()` waits for at least one message (when `block=True`) and drains up
+  to `max_messages` into a `list[bytes]`.
+
+## Contiguous Packed Batching (`put_batch` / `get_batch_into`)
+
+When messages live back-to-back in a flat buffer or 2D array, `put_batch` and
+`get_batch_into` transfer entire batches in a single native call (and a single
+mirrored `memcpy` across ring wraparound when `stride == slot_size` on
+page-aligned rings):
 
 ```python
-source = bytearray(b"mutable source")
-queue.put_from(source)
+sent = queue.put_batch(
+    buffer,
+    max_messages=None,
+    *,
+    stride=None,
+    block=True,
+    timeout=None,
+) -> int
 
-target = bytearray(queue.slot_size)
-length = queue.get_into(target)
-assert target[:length] == source
+copied = queue.get_batch_into(
+    buffer,
+    max_messages=None,
+    *,
+    stride=None,
+    lengths=None,
+    check=True,
+    block=True,
+    timeout=None,
+) -> int
 ```
 
-`get()` returns a new `bytes` object.
-`get_into()` writes into a writable, C-contiguous buffer and returns
-the payload length.
+### Automatic `stride` and `max_messages` Inference
 
-## Blocking, Nonblocking, and Timeouts
+1. If `stride` is omitted:
+   - For a 2D C-contiguous `memoryview` / array (`ndim == 2`), `stride` defaults
+     to the row byte width.
+   - For a 1D buffer, `stride` defaults to `slot_size` (`record_size` on fixed
+     queues).
+2. If `max_messages` is omitted:
+   - Defaults to `total_buffer_bytes // stride` (requiring `buffer` to be an
+     exact multiple of `stride`).
 
-Single-message and batch methods use the same keyword arguments:
+### Variable-Length Batch Receives (`lengths` & `check`)
+
+- Pass `lengths=array("Q", [0]) * max_messages` (or any writable contiguous
+  `uint64` buffer) to record the exact byte length of each received message at
+  `buffer[i * stride : i * stride + lengths[i]]` with zero heap allocations.
+- When `stride < slot_size` on `Queue` or `SpscQueue`, `check=True` (the
+  default) verifies each message fits within `stride`. If a prefix fits before
+  an oversized message, the valid prefix is returned first and the next call
+  raises `ValueError` without losing the oversized message. Pass `check=False`
+  only when all producers are guaranteed to write `<= stride` bytes. With
+  `check=False`, an oversized message is truncated to `stride` bytes in
+  `buffer`, while `lengths[i]` still reports its full original length, so
+  `lengths[i] > stride` indicates truncation.
+
+## Zero-Copy Slot Claims (`claim_get` / `claim_put`)
+
+### Zero-Copy Consumer (`claim_get` on all 4 native queues)
 
 ```python
-queue.put(b"data", block=True, timeout=1.0)
-data = queue.get(block=True, timeout=1.0)
+with queue.claim_get(timeout=1.0) as view:
+    # `view` is a read-only `memoryview` of exact message length inside shared memory
+    header_byte = view[0]
+# Exiting the `with` block releases `view` and frees the ring slot.
 ```
 
-- `block=True, timeout=None` waits until the operation can proceed.
-- `block=True, timeout=seconds` raises `queue.Full` or
-  `queue.Empty` when the deadline expires.
-- `block=False` performs a nonblocking attempt and raises
-  `queue.Full` or `queue.Empty`.
-- Passing a timeout with `block=False` raises `ValueError`.
+Do not keep sliced sub-views (`sub = view[:8]`) alive past the `with` block. If
+an unreleased sub-view remains exported, `__exit__` raises `BufferError` and the
+ring slot is freed automatically once the last sub-view is released
+(`sub.release()` or garbage collection).
 
-Batch sends are not transactional. A nonblocking or timed batch send can enqueue
-a prefix and then raise `queue.Full`. Use blocking batch sends when
-the caller must know that all requested messages were accepted.
+On `SpscQueue` and `FixedSpscQueue`, a claim does not advance the shared cursor
+until it is released. While a `claim_get()` view (or one of its leaked
+sub-views) is active, every other consumer method on that handle (`get`,
+`get_into`, `get_many`, `get_batch_into`, `claim_get`) raises
+`RuntimeError("cannot call consumer method while a claim_get() view is active")`.
+Likewise, producer methods raise while a `claim_put()` view is active. This
+prevents duplicated or overwritten messages; release the claim first.
 
-Batch receives request *up to* `max_messages`. They wait for the first
-message when blocking, drain records currently available, and may return fewer
-than the requested maximum.
-
-## Object Batch APIs
-
-`put_many()` and `get_many()` are convenient when Python
-objects are already materialized:
+### Zero-Copy Producer (`claim_put` on `SpscQueue` and `FixedSpscQueue`)
 
 ```python
-queue.put_many([b"a", b"bb", b"ccc"])
-messages = queue.get_many(16)
-assert messages == [b"a", b"bb", b"ccc"]
+# Fixed publish length on SpscQueue (or default record_size on FixedSpscQueue):
+with spsc_queue.claim_put(128) as dst:
+    dst[:5] = b"hello"
+    dst[5:] = b"\x00" * 123
+
+# Dynamic publish length on SpscQueue:
+claim = spsc_queue.claim_put()
+with claim as dst:
+    n = format_into(dst)
+    claim.commit(n)
 ```
 
-`put_many_repeated(data, count)` repeats one record without
-constructing a Python list:
+If `length=None` on variable-size `SpscQueue.claim_put()`, exiting the `with`
+block normally without calling `commit(length)` or `abort()` raises
+`ValueError` without publishing. If an exception escapes the `with` block or
+`abort()` is called, the claim discards without advancing `enqueue_pos`.
+
+## `ObjectQueue` (Python Objects + PEP 574 Out-of-Band Buffers)
+
+`ObjectQueue` wraps `Queue` (`spsc=False`) or `SpscQueue` (`spsc=True`) using
+stdlib `pickle` protocol 5:
+
+- On send, objects are serialized with `pickle.dumps` into intermediate
+  serialized bytes and copied into a shared-memory slot. Objects emitting PEP
+  574 `PickleBuffer` views (such as `numpy.ndarray` or explicit
+  `pickle.PickleBuffer`) frame their out-of-band buffers alongside the pickle
+  metadata in the same shared-memory slot (using `claim_put()` when `spsc=True`,
+  or an intermediate frame buffer when `spsc=False`).
+- On receive, pure Python objects unpickle zero-copy from `claim_get()`, while
+  out-of-band buffers are copied into owned `bytearray` objects before the
+  claimed slot is released so returned objects safely outlive the slot claim.
+- **Security / trust boundary:** like stdlib `multiprocessing.Queue`,
+  `ObjectQueue` relies on `pickle`, which can execute arbitrary code when
+  deserializing. Only share an `ObjectQueue` with trusted local processes.
 
 ```python
-sent = queue.put_many_repeated(b"x" * 64, 1024)
-assert sent == 1024
+import pickle
+from fast_multiprocessing import ObjectQueue
+
+with ObjectQueue(capacity=512, slot_size=131072, spsc=True) as oq:
+    oq.put({"meta": "frame-1", "payload": pickle.PickleBuffer(bytearray(65536))})
+    item = oq.get()
 ```
 
-For a blocking send without timeout, batch send methods return the requested
-message count. `get_many()` returns a list containing up to
-`max_messages` new `bytes` objects.
+### When to use `ObjectQueue` vs. `multiprocessing.Queue`
 
-## Packed Producer Buffers
+- `ObjectQueue` uses `pickle` protocol 5 with `PickleBuffer` out-of-band buffers
+  (stdlib `multiprocessing.Queue` and `SimpleQueue` do not frame out-of-band
+  `PickleBuffer` views), has no background feeder thread (`put()` writes
+  synchronously into shared memory before returning), and achieves ~5.9x higher
+  throughput and ~8.3–9.5x lower active round-trip latency on structured `dict`
+  messages—and up to ~8.8x higher throughput (`48.8 GiB/s`) on `1 MiB`
+  out-of-band `PickleBuffer` payloads (see the README benchmark tables).
+- Prefer stdlib `multiprocessing.Queue` when individual message sizes are
+  unbounded/unpredictable (exceeding a reasonable `slot_size`) or when sending OS
+  handles/sockets/pipes that rely on `multiprocessing.reduction` resource sharers.
 
-Use a packed producer when equal-size records are already contiguous:
+## Tuning Checklist
 
-```python
-payload_size = 4
-packed = b"aaaabbbbcccc"
-sent = queue.put_many_from_bytes(packed, payload_size, 3)
-assert sent == 3
-```
-
-For `Queue` and `SpscQueue`:
-
-```text
-put_many_from(buffer, payload_size, max_messages, ...)
-put_many_from_bytes(data, payload_size, max_messages, ...)
-```
-
-The first `max_messages * payload_size` bytes are interpreted as
-adjacent records. `put_many_from()` accepts a C-contiguous
-buffer-protocol object. `put_many_from_bytes()` specializes immutable
-`bytes`.
-
-For `FixedQueue` and `FixedSpscQueue`,
-`payload_size` passed to `put_many_from()` must equal
-`record_size`. The immutable specialization already knows the size:
-
-```text
-put_many_from_bytes(data, max_messages, ...)
-```
-
-## Reusable Batch Receive Buffers
-
-The receive API determines whether records are slot-strided or packed.
-
-### Slot-Strided With Python Lengths
-
-`get_many_into(buffer, max_messages)` writes each record at a full
-queue-slot stride and returns a Python list of payload lengths:
-
-```python
-queue = Queue(capacity=8, slot_size=4)
-queue.put_many([b"a", b"bb"])
-
-output = bytearray(2 * queue.slot_size)
-lengths = queue.get_many_into(output, 2)
-
-assert lengths == [1, 2]
-assert output[0:1] == b"a"
-assert output[4:6] == b"bb"
-```
-
-For fixed queues, the stride is `record_size`.
-
-### Slot-Strided With a Reusable Length Buffer
-
-`get_many_into_lengths(buffer, lengths, max_messages)` avoids
-allocating the Python length list. `lengths` must be a writable
-C-contiguous buffer with at least `max_messages` native
-`uint64` entries:
-
-```python
-from array import array
-
-output = bytearray(2 * queue.slot_size)
-lengths = array("Q", [0, 0])
-count = queue.get_many_into_lengths(output, lengths, 2)
-
-for index in range(count):
-    start = index * queue.slot_size
-    payload = output[start : start + lengths[index]]
-    print(payload)
-```
-
-### Slot-Strided Count Only
-
-`get_many_into_count(buffer, max_messages)` returns only the number of
-records. Use it when every message fills its complete slot or when lengths are
-known by the application.
-
-### Packed Checked Receive
-
-`get_many_into_packed_count(buffer, payload_size, max_messages)` writes
-records contiguously with `payload_size` stride. It validates that each
-dequeued record fits that stride:
-
-```python
-output = bytearray(payload_size * max_messages)
-count = queue.get_many_into_packed_count(
-    output,
-    payload_size,
-    max_messages,
-)
-```
-
-### Packed Unchecked Fixed Receive
-
-`get_many_fixed_into_count_unchecked()` and
-`get_many_fixed_into_lengths_unchecked()` skip per-record size
-validation. Only use them when every producer path guarantees the exact supplied
-`payload_size`. Passing the wrong size violates the API contract and
-can silently copy slot padding or stale bytes as payload data.
-
-Fixed-record queues additionally require the supplied `payload_size`
-to equal their configured `record_size`.
-
-## Fast Fixed SPSC Pattern
-
-The strongest local configuration uses 64-byte records, capacity 16384, and
-8192-record batches:
-
-```python
-from fast_multiprocessing import FixedSpscQueue
-
-record_size = 64
-batch_size = 8192
-queue = FixedSpscQueue(capacity=16384, record_size=record_size)
-record = bytes(range(record_size))
-packed = record * batch_size
-output = bytearray(len(packed))
-
-try:
-    sent = queue.put_many_from_bytes(packed, batch_size)
-    received = queue.get_many_into_count(output, batch_size)
-    assert sent == received == batch_size
-    assert output == packed
-finally:
-    queue.close()
-```
-
-A runnable version is in
-[`examples/fixed_spsc_batch.py`](../examples/fixed_spsc_batch.py).
-
-For a streaming producer and consumer, keep caller batches below the full ring
-capacity. Half-capacity batches were the strongest setting on the benchmark
-host.
-
-## Tuning
-
-1. Select the narrowest correct topology. `FixedSpscQueue` has the
-   least metadata and synchronization overhead.
-2. Use fixed records when the application protocol permits them.
-3. Batch enough records to amortize Python calls, but benchmark batch size and
-   capacity together.
-4. Prefer `put_many_from_bytes()` for immutable packed data.
-5. Reuse consumer buffers and request only the metadata the consumer needs.
-6. Keep `producer_claim_limit=None` first; tune MPSC claim limits only
-   with a representative workload.
-7. Verify an optimized extension before measuring:
-
-```python
-from fast_multiprocessing import build_profile
-
-assert build_profile() == "release"
-```
-
-The checked-in benchmark harness excludes process startup from throughput
-timing. See [the result index](../benchmarks/results/README.md) before comparing
-new runs with recorded artifacts.
-
-## Lifecycle and Failure Semantics
-
-- Keep the creator queue alive while spawned children attach to its shared
-  memory name.
-- `close()` is global to the shared ring, not local to one Python
-  handle.
-- Dropping the creator unlinks the shared-memory name. Existing mappings remain
-  usable, but another process cannot attach by name afterward.
-- `qsize()`, `empty()`, and `full()` are snapshots
-  under concurrency.
-- A process that exits while holding an unpublished or unreleased ring claim can
-  leave the queue unable to make progress. Version 0.1 has no owner-death
-  recovery.
-- Always join workers before closing the queue.
-
-## Troubleshooting
-
-### `shm_open create failed`
-
-The process cannot create POSIX shared memory. Check OS support, sandbox
-permissions, container `/dev/shm` configuration, and per-user
-shared-memory limits.
-
-### An SPSC queue stops making progress
-
-Confirm that exactly one process calls producer methods and exactly one process
-calls consumer methods for the entire queue lifetime.
-
-### `ValueError` for payload or buffer size
-
-Variable messages cannot exceed `slot_size`; fixed messages must equal
-`record_size`. Packed buffers must contain at least
-`payload_size * max_messages` bytes, and reusable receive buffers must
-use the layout required by the selected method.
-
-### `queue.Full` or `queue.Empty`
-
-These are the standard library exceptions. Increase capacity, use a blocking
-operation, increase the timeout, or coordinate producer and consumer startup.
-
-### `RuntimeError: queue is closed`
-
-One attached process called `close()`. Treat queue closure as a
-coordinated global lifecycle event.
+1. **Choose the most specific topology**: `FixedSpscQueue` > `SpscQueue` >
+   `FixedQueue` > `Queue` > `ObjectQueue`.
+2. **Page-align ring payload regions** when using large batch wraparounds: when
+   `capacity * slot_size` is a multiple of the OS page size (`4 KiB` on Linux
+   x86-64, `16 KiB` on Apple Silicon), double-mapped virtual memory is activated
+   automatically.
+3. **Size streaming batches to `<= capacity // 2`** so producer and consumer
+   pipeline concurrently without stalling on a full ring.
+4. **Confirm release builds** before benchmarking:
+   `assert fast_multiprocessing.build_profile() == "release"`.

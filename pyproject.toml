@@ -22,6 +22,7 @@ classifiers = [
   "Programming Language :: Python :: 3.14",
   "Programming Language :: Python :: Implementation :: CPython",
   "Programming Language :: Rust",
+  "Operating System :: POSIX :: Linux",
   "Operating System :: MacOS",
   "Topic :: System :: Distributed Computing",
   "Typing :: Typed",
@@ -40,6 +41,35 @@ include = [
   { path = "tests/*.py", format = "sdist" },
   { path = "scripts/*.py", format = "sdist" },
   { path = "benchmarks/*.py", format = "sdist" },
-  { path = "benchmarks/results/*.json", format = "sdist" },
-  { path = "benchmarks/results/README.md", format = "sdist" },
 ]
+exclude = [
+  "benchmarks/results/*",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8",
+  "hypothesis>=6.100",
+  "mypy>=1.11",
+  "maturin>=1.7",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--strict-markers"
+markers = [
+  "slow: marks slow tests (e.g., long-running or exhaustive property tests)",
+  "stress: marks concurrency and high-volume stress tests",
+  "process: marks multi-process tests using spawn/forkserver",
+  "fork: marks POSIX os.fork() tests",
+  "signal: marks OS signal (SIGINT) handling tests",
+  "packaging: marks wheel, sdist, and release-artifact checks",
+]
+
+[tool.mypy]
+files = ["python/fast_multiprocessing"]
+mypy_path = "python"
+strict = true
+warn_unreachable = true
+show_error_codes = true
+pretty = true

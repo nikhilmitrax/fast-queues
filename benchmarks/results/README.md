@@ -1,14 +1,61 @@
 # Benchmark Results
 
-This directory stores local benchmark outputs used to guide optimization.
+This directory stores the 0.1.0 release benchmark captures (`release-0.1.0-*.json`)
+that back the tables in [the root README](../../README.md), alongside historical
+pre-0.1.0 optimization runs (`local-*.json`).
 
-Queue-comparison JSON files record queue name, topology, payload size, message count, process counts, capacity, slot size, throughput, MiB/s, p50 latency, p99 latency, Python version, platform, machine architecture, process start method, the installed `fast_multiprocessing` native build profile, whether Torch was available, and the Torch version when present. Mode-specific JSON files also record `receive_mode`, `send_mode`, or `mode` for focused API comparisons; batch and packed producer benchmark records also include `batch_size`, while batch benchmark mode records include topology and process counts.
+## Methodology & JSON Schema
 
-Throughput timing uses a ready/start gate. Worker processes are spawned first, each worker reports that it has reached the benchmark entry point, and then the parent starts the timer and releases the workers together. This keeps process startup out of the timed queue-throughput window.
+Every throughput benchmark uses an untimed warmup followed by a
+`multiprocessing.Barrier` across all producer and consumer workers:
 
-Saturated residence latency is measured in a separate pass from throughput. Producers send payloads whose first eight bytes contain `time.perf_counter_ns()` at enqueue time; consumers compute elapsed time at dequeue and the harness records p50 and p99 in microseconds.
+1. **Warmup + barrier:** Workers fault shared-memory pages and warm Python
+   loops before entering the timed window. Because warmup counts divide evenly
+   across producers and consumers, the ring is empty at the barrier.
+2. **Worker-internal steady-state timing:** Each worker records
+   `time.perf_counter_ns()` immediately before and after its timed transfer loop,
+   excluding process startup, interpreter teardown, and `process.join()`.
+3. **Auto-calibrated durations (`--min-duration`):** Rather than fixing a
+   constant message count across queues that span 4+ orders of magnitude in
+   speed, each queue auto-calibrates its message count so steady-state transfers
+   run for at least `--min-duration` seconds (`1.0 s` for core queue and batch
+   workloads, `0.5 s` for multi-mode payload/buffer sweeps).
+4. **Statistical aggregation:** Each release workload runs **5 times**. Every
+   `release-0.1.0-*.json` file stores `cpu_brand`, `os_kernel`, `machine`,
+   `platform`, `python`, `command`, `repeats`, all raw `runs`, and a `summary`
+   array reporting `median`, `iqr`, `q25`, `q75`, `min`, `max`, and `mean` across
+   repeats.
+5. **Dual RTT latency regimes:**
+   - **Active ping-pong RTT (`roundtrip_p50_us`, `roundtrip_p99_us`,
+     `roundtrip_p999_us`):** Back-to-back request/response echoes over up to
+     `100,000` samples after warmup, measuring the hot userspace path.
+   - **Parked kernel-wakeup RTT (`parked_rtt_p50_us`, `parked_rtt_p99_us`,
+     `parked_rtt_p999_us`):** Ping-pongs paced with `300 µs` quiet gaps
+     (`--parked-idle-us 300.0`) exceeding `FAST_SPIN_ITERS`, forcing actual
+     kernel `futex` / `ulock` wakeups.
+   - *(Note: unthrottled one-way firehose latency was retired because an
+     unpaced producer filling a `capacity=4096` ring measures Little's Law queue
+     residence time `capacity / rate` rather than queue overhead.)*
+6. **CPU pinning (`--pin-cpus`):** On Linux (`os.sched_setaffinity`), `--pin-cpus`
+   supports explicit core lists or `auto` (physical cores before SMT siblings).
+   macOS runs unpinned under OS P-core scheduling.
+7. **Payload coverage:** In addition to raw `bytes` and structured `dict`
+   objects, `bench_queues.py --payload-kind oob` benchmarks a stdlib-only
+   `OobPayload` emitting PEP 574 `PickleBuffer` views (`1 MiB`), and
+   `bench_payload_sweep.py` sweeps `64 B` -> `1 KiB` -> `64 KiB` -> `1 MiB`
+   across copy, reusable-buffer, and zero-copy `claim_put`/`claim_get` paths.
 
-Round-trip latency is measured with a ping-pong worker and two queue instances. The parent records elapsed time for `request.put(payload)` followed by `response.get()`, while a spawned child echoes each request payload into the response queue.
+## 0.1.0 release measurements
+
+The 14 `release-0.1.0-*.json` files back the README performance tables. They were
+produced on the release candidate with `python benchmarks/run_release_matrix.py 5`
+(including `bench_idle_cpu.py`, `bench_payload_sweep.py`, and `--payload-kind oob`),
+with `README.md` reporting the `median` (± `iqr`) from each file's `summary`
+block.
+
+## Historical optimization runs
+
+The `local-*.json` files below were recorded during development, before the 0.1.0 API consolidation. Several mention APIs that no longer exist (`put_from`, `put_many_from`, `put_many_repeated`, `get_many_into*`, `get_many_fixed_into_count_unchecked`); their current equivalents are `put(buffer)`, `put_batch`, `put_many([payload] * n)`, and `get_batch_into(..., lengths=..., check=...)`. Treat them as a record of how the design evolved, not as 0.1.0 performance claims.
 
 Recorded local runs:
 

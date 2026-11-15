@@ -1,0 +1,55 @@
+name: Deep Verification
+
+on:
+  schedule:
+    - cron: "0 4 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTUP_TOOLCHAIN: stable
+  MACOSX_DEPLOYMENT_TARGET: "11.0"
+
+jobs:
+  deep-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install --group dev
+      - run: python -m maturin develop --release --locked
+      - run: cargo +stable test --locked -- --include-ignored --nocapture
+      - env:
+          HYPOTHESIS_PROFILE: deep
+        run: python -m pytest -v
+      - run: python -m mypy.stubtest fast_multiprocessing._rust
+
+  mutants:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable install --locked cargo-mutants
+      - run: cargo +stable mutants --no-default-features --timeout 120
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: deep-verify-mutants-report
+          path: mutants.out
+          if-no-files-found: ignore
