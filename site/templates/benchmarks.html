@@ -1,0 +1,516 @@
+<div class="hero">
+  <p class="eyebrow">Benchmarks &amp; Architecture Telemetry &middot; v{version}</p>
+  <h1>Shared-Memory IPC at Hardware Speed</h1>
+  <p class="subtitle">
+    Release-build throughput, active hot-path vs. kernel-parked round-trip latency, payload scaling,
+    and buffer-copy tradeoffs across <strong>28 release JSON captures</strong> on macOS Apple Silicon and Linux x86-64,
+    plus Apple M4 Pro PyTorch tensor transport measurements.
+  </p>
+
+  <div class="hero-controls-row">
+    <div class="control-group" role="group" aria-label="Active benchmark host">
+      <span class="control-label">Platform</span>
+      <button type="button" class="preset-btn active" data-global-platform="macos_arm64">Apple M4 Pro &middot; macOS arm64 (5 runs)</button>
+      <button type="button" class="preset-btn" data-global-platform="linux_x86_64">AMD EPYC 7763 &middot; Linux x86-64 (3 runs)</button>
+    </div>
+    <div class="hero-hw-meta mono" id="heroHwMeta">
+      <span>14 logical CPUs &middot; Darwin 27.2.0 &middot; CPython 3.13.13</span>
+    </div>
+  </div>
+
+  <div class="tldr-box" aria-label="Headline benchmark summary">
+    <div class="tldr-title">
+      <span>Executive Ledger &mdash; Median (&plusmn; IQR) Across Release Runs</span>
+      <span class="mono" id="tldrHardwareTag">macOS arm64 &middot; Apple M4 Pro</span>
+    </div>
+    <div class="tldr-grid" id="tldrGrid">
+      <div class="tldr-item">
+        <span class="tldr-label">64 B SPSC (1P &rarr; 1C)</span>
+        <strong class="tabular">28.08M msgs/s</strong>
+        <span>0.21 &micro;s active RTT p50 &middot; 131&times; throughput / 113&times; lower RTT vs. stdlib</span>
+      </div>
+      <div class="tldr-item">
+        <span class="tldr-label">Packed Batch SPSC</span>
+        <strong class="tabular">1.19B msgs/s</strong>
+        <span>0.84 ns/msg (70.80 GiB/s) via double-mapped <code>put_batch</code> &rarr; <code>get_batch_into</code></span>
+      </div>
+      <div class="tldr-item">
+        <span class="tldr-label">Zero-Copy 1 MiB Claim</span>
+        <strong class="tabular">2.23M msgs/s</strong>
+        <span>2,179 GiB/s logical payload rate via <code>claim_put</code>/<code>claim_get</code></span>
+      </div>
+      <div class="tldr-item">
+        <span class="tldr-label">Objects &amp; PyTorch</span>
+        <strong class="tabular">5.9&times;&ndash;8.8&times;</strong>
+        <span><code>ObjectQueue</code> (dict 5.9&times;, 1 MiB <code>PickleBuffer</code> 8.8&times;) &amp; <code>TorchQueue</code> up to 8.2&times; MPSC</span>
+      </div>
+    </div>
+  </div>
+
+  <nav class="jump-strip" aria-label="Benchmark sections">
+    <a class="jump-link" href="#topologies"><span class="mono">&sect;01</span> Topologies</a>
+    <a class="jump-link" href="#payload-sweep"><span class="mono">&sect;02</span> Payload Sweep</a>
+    <a class="jump-link" href="#latency-regimes"><span class="mono">&sect;03</span> Active vs. Parked RTT</a>
+    <a class="jump-link" href="#buffer-paths"><span class="mono">&sect;04</span> Buffers &amp; Batches</a>
+    <a class="jump-link" href="#objects-torch"><span class="mono">&sect;05</span> Objects &amp; PyTorch</a>
+    <a class="jump-link" href="#tradeoffs"><span class="mono">&sect;06</span> Tradeoffs &amp; Idle CPU</a>
+    <a class="jump-link" href="#full-ledger"><span class="mono">&sect;07</span> Full Ledger &amp; Methodology</a>
+  </nav>
+</div>
+
+<section id="topologies">
+  <div class="section-header">
+    <span class="section-num">&sect;01 &middot; QUEUE FAMILIES &amp; TOPOLOGY</span>
+    <h2>Core Throughput Across SPSC, MPSC, and MPMC Rings</h2>
+  </div>
+  <p>
+    Python&rsquo;s stdlib <code>multiprocessing.Queue</code> routes every item through a per-producer feeder thread,
+    unframed <code>pickle</code>, POSIX semaphores, and kernel pipes. On 64-byte messages, that machinery burns
+    tens of microseconds per transfer long before CPU cache or DRAM bandwidth saturates.
+  </p>
+  <p>
+    <code>fast-multiprocessing</code> replaces that pipeline with lock-free POSIX shared-memory rings:
+    dedicated single-producer single-consumer (<code>SpscQueue</code>, <code>FixedSpscQueue</code>) and Vyukov-sequenced
+    multi-producer multi-consumer (<code>Queue</code>, <code>FixedQueue</code>) structures padded to 128-byte cache lines.
+    Note that on the 2-vCPU (1 physical core &times; 2 SMT threads) GitHub Actions Linux VM, <code>4P &rarr; 1C</code>
+    (5 workers) and <code>4P &rarr; 4C</code> (8 workers) oversubscribe hardware threads, whereas <code>1P &rarr; 1C</code> pair ping-pong
+    RTT stays <code>0.58&ndash;0.60 &micro;s</code>.
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>Topology &amp; Queue-Class Throughput Workbench</h3>
+        <p class="card-subtitle">Compare median throughput, min&ndash;max/IQR spread, and speedups vs. <code>multiprocessing.Queue</code>. Round-trip latency column always reports two-process (<code>1P &rarr; 1C</code>) echo RTT on that queue class.</p>
+      </div>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group" role="group" aria-label="Topology workload">
+        <span class="control-label">Workload</span>
+        <button type="button" class="preset-btn active" data-topo-suite="queues-spsc-64b">64 B SPSC (1P&rarr;1C)</button>
+        <button type="button" class="preset-btn" data-topo-suite="queues-mpsc-64b">64 B MPSC (4P&rarr;1C)</button>
+        <button type="button" class="preset-btn" data-topo-suite="queues-mpmc-64b">64 B MPMC (4P&rarr;4C)</button>
+        <button type="button" class="preset-btn" data-topo-suite="queues-spsc-64k">64 KiB SPSC (1P&rarr;1C)</button>
+        <button type="button" class="preset-btn" data-topo-suite="packed-batches">64 B Packed Batches</button>
+      </div>
+      <div class="control-group" role="group" aria-label="Axis scale">
+        <span class="control-label">Axis</span>
+        <button type="button" class="preset-btn active" data-topo-scale="log">Log&#8321;&#8320; Scale</button>
+        <button type="button" class="preset-btn" data-topo-scale="linear">Linear Scale</button>
+      </div>
+    </div>
+
+    <div class="sandbox-metrics" id="topoMetrics"></div>
+
+    <div class="chart-stage">
+      <div class="chart-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> median</span>
+        <span class="legend-item"><span class="legend-swatch swatch-muted"></span>stdlib <code>multiprocessing</code> median</span>
+        <span class="legend-item"><span class="legend-swatch swatch-ch2"></span>Min&ndash;Max range &amp; IQR bar</span>
+      </div>
+      <svg id="topoSvg" class="chart-svg" viewBox="0 0 920 300" role="img" aria-label="Throughput comparison chart"></svg>
+      <p class="chart-caption" id="topoCaption"></p>
+    </div>
+  </div>
+</section>
+
+<section id="payload-sweep">
+  <div class="section-header">
+    <span class="section-num">&sect;02 &middot; SCALING REGIME CROSSOVER</span>
+    <h2>From Per-Message Overhead to Memory Bandwidth &amp; Zero-Copy Claims</h2>
+  </div>
+  <p>
+    Sweeping <code>1P &rarr; 1C</code> SPSC payloads across four orders of magnitude (<code>64 B &rarr; 1 KiB &rarr; 64 KiB &rarr; 1 MiB</code>)
+    exposes two distinct bottlenecks: per-message Python/IPC dispatch below 1 KiB, and bulk <code>memcpy</code> DRAM bandwidth at
+    64 KiB and above.
+  </p>
+  <p>
+    At <code>1 MiB</code>, copying modes plateau near memory bandwidth (<code>55.6 GiB/s</code> on M4 Pro; <code>11.0 GiB/s</code> on the Linux VM),
+    while zero-copy <code>claim_put()</code>/<code>claim_get()</code> only updates an 8-byte slot header without copying payload bytes&mdash;staying flat
+    at ~2.2M msgs/s (macOS) and ~255k msgs/s (Linux). Because no payload copy occurs on claim paths, their <code>GiB/s</code> figures represent
+    <strong>logical (nominal) payload throughput</strong> (<code>payload_size &times; msgs/s</code>).
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>SPSC Payload-Size Sweep (<code>bench_payload_sweep.py</code>)</h3>
+        <p class="card-subtitle">Select a metric and inspect any payload stop from <code>64 B</code> to <code>1 MiB</code>.</p>
+      </div>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group" role="group" aria-label="Sweep metric">
+        <span class="control-label">Metric</span>
+        <button type="button" class="preset-btn active" data-sweep-metric="messages_per_second">Throughput (msgs/s)</button>
+        <button type="button" class="preset-btn" data-sweep-metric="gib_per_second">Bandwidth (GiB/s, claim = logical)</button>
+        <button type="button" class="preset-btn" data-sweep-metric="ns_per_message">Latency Cost (ns/msg)</button>
+      </div>
+      <div class="control-group" role="group" aria-label="Inspect payload size">
+        <span class="control-label">Focus Payload</span>
+        <button type="button" class="preset-btn" data-sweep-size="64">64 B</button>
+        <button type="button" class="preset-btn" data-sweep-size="1024">1 KiB</button>
+        <button type="button" class="preset-btn active" data-sweep-size="65536">64 KiB</button>
+        <button type="button" class="preset-btn" data-sweep-size="1048576">1 MiB</button>
+      </div>
+    </div>
+
+    <div class="sandbox-metrics" id="sweepMetrics"></div>
+
+    <div class="chart-stage">
+      <div class="chart-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-ch3"></span><code>FixedSpscQueue</code> (<code>put/get</code>)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-ch1"></span><code>FixedSpscQueue</code> (<code>put/get_into</code>)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-ch2"></span><code>FixedSpscQueue</code> (<code>claim_put/claim_get</code> zero-copy; GiB/s is logical)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-ch0"></span><code>mp.SimpleQueue</code></span>
+        <span class="legend-item"><span class="legend-swatch swatch-muted"></span><code>mp.Queue</code></span>
+      </div>
+      <svg id="sweepSvg" class="chart-svg" viewBox="0 0 920 320" role="img" aria-label="Payload size scaling chart"></svg>
+      <p class="chart-caption" id="sweepCaption"></p>
+    </div>
+  </div>
+</section>
+
+<section id="latency-regimes">
+  <div class="section-header">
+    <span class="section-num">&sect;03 &middot; TWO-PROCESS PING-PONG LATENCY</span>
+    <h2>Active Spin Hot Path vs. Kernel-Parked Wakeup Tail Latency</h2>
+  </div>
+  <p>
+    Unthrottled firehose latency is misleading: a fast producer filling a <code>capacity=4096</code> ring measures
+    Little&rsquo;s Law queue residence time (<code>capacity / rate</code>) rather than transport overhead.
+    Instead, every round-trip latency figure is measured with a dedicated <strong>two-process (<code>1P &rarr; 1C</code>,
+    single requester and echo worker) ping-pong</strong> across two real-world regimes:
+  </p>
+  <ul>
+    <li><strong>Active RTT (<code>p50 / p99 / p99.9</code>):</strong> Back-to-back request/echo exchanges (up to 100,000 samples) staying inside the user-space spin window (<code>pause</code> / <code>isb sy</code>) with zero syscalls.</li>
+    <li><strong>Parked Wake RTT (<code>p50 / p99</code>):</strong> Ping-pong paced with <code>300 &micro;s</code> quiet gaps exceeding <code>FAST_SPIN_ITERS</code>, forcing consumers to sleep in the kernel and wake via Linux <code>SYS_futex</code> or macOS <code>ulock</code>.</li>
+  </ul>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>Round-Trip Latency Percentiles (Log Scale, &micro;s &mdash; Lower Is Better)</h3>
+        <p class="card-subtitle">Markers show <code>p50</code> (median) and whisker segments span <code>p50 &rarr; p99</code> (&amp; <code>p99.9</code> for active RTT).</p>
+      </div>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group" role="group" aria-label="Latency regime">
+        <span class="control-label">Regime</span>
+        <button type="button" class="preset-btn active" data-lat-regime="active">Active RTT (Hot Spin)</button>
+        <button type="button" class="preset-btn" data-lat-regime="parked">Parked Wake RTT (300 &micro;s Idle)</button>
+      </div>
+      <div class="control-group" role="group" aria-label="Latency workload">
+        <span class="control-label">Workload</span>
+        <button type="button" class="preset-btn active" data-lat-suite="queues-spsc-64b">64 B Bytes</button>
+        <button type="button" class="preset-btn" data-lat-suite="queues-spsc-64k">64 KiB Bytes</button>
+        <button type="button" class="preset-btn" data-lat-suite="queues-dict-spsc">Python dict</button>
+        <button type="button" class="preset-btn" data-lat-suite="queues-oob-1m">1 MiB PickleBuffer</button>
+      </div>
+    </div>
+
+    <div class="sandbox-metrics" id="latMetrics"></div>
+
+    <div class="chart-stage">
+      <div class="chart-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> p50 &rarr; p99 (&rarr; p99.9 tick)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-bad"></span>stdlib <code>multiprocessing</code> p50 &rarr; p99</span>
+      </div>
+      <svg id="latSvg" class="chart-svg" viewBox="0 0 920 275" role="img" aria-label="Round-trip latency percentile chart"></svg>
+      <div class="scale-track" id="latScaleTrack"></div>
+      <p class="chart-caption" id="latCaption"></p>
+    </div>
+  </div>
+</section>
+
+<section id="buffer-paths">
+  <div class="section-header">
+    <span class="section-num">&sect;04 &middot; BUFFER PROTOCOL &amp; BATCHING MECHANICS</span>
+    <h2>Avoiding Python Copies on 64 KiB Transfers &amp; Packed Batches</h2>
+  </div>
+  <p>
+    When ring capacity &times; slot size is page-aligned (4 KiB on Linux x86-64, 16 KiB on Apple Silicon),
+    <code>fast-multiprocessing</code> double-maps the shared-memory payload region back-to-back in virtual address space
+    so wrapping ring batches execute as one contiguous <code>memcpy</code>. At <code>64 KiB</code>, the difference between
+    allocating temporary <code>bytes(payload)</code> copies and passing buffers directly (or calling <code>claim_put</code>/<code>claim_get</code>)
+    shows immediately across all four native queue classes.
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>64 KiB Send/Receive API Modes &amp; 64 B Packed Batches</h3>
+        <p class="card-subtitle">Explore all 16 receive-mode measurements (<code>bench_get_into.py</code>), 26 send-mode measurements (<code>bench_put_from.py</code>), and 3 packed batch suites.</p>
+      </div>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group" role="group" aria-label="Buffer path view">
+        <span class="control-label">Path</span>
+        <button type="button" class="preset-btn active" data-buf-view="receive">64 KiB Receive Modes (16)</button>
+        <button type="button" class="preset-btn" data-buf-view="send">64 KiB Send Modes (26)</button>
+        <button type="button" class="preset-btn" data-buf-view="packed">64 B Packed Batches</button>
+      </div>
+      <div class="control-group" role="group" aria-label="Queue family filter" id="bufQueueGroup">
+        <span class="control-label">Queue</span>
+        <button type="button" class="preset-btn active" data-buf-queue="fast_multiprocessing.FixedSpscQueue">FixedSpscQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.SpscQueue">SpscQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.FixedQueue">FixedQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.Queue">Queue</button>
+      </div>
+    </div>
+
+    <div class="sandbox-metrics" id="bufMetrics"></div>
+
+    <div class="chart-stage">
+      <div class="chart-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span>Direct / Batch API</span>
+        <span class="legend-item"><span class="legend-swatch swatch-good"></span>Zero-Copy Claim (logical GiB/s)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-warn"></span>Extra Python Copy (<code>bytes(bytearray)</code>)</span>
+      </div>
+      <svg id="bufSvg" class="chart-svg" viewBox="0 0 920 280" role="img" aria-label="Buffer and batch transfer comparison"></svg>
+      <p class="chart-caption" id="bufCaption"></p>
+    </div>
+  </div>
+</section>
+
+<section id="objects-torch">
+  <div class="section-header">
+    <span class="section-num">&sect;05 &middot; HIGH-LEVEL PYTHON OBJECTS &amp; PYTORCH</span>
+    <h2><code>ObjectQueue</code> (PEP 574) &amp; <code>TorchQueue</code> Drop-In Acceleration</h2>
+  </div>
+  <p>
+    Arbitrary Python objects still pay <code>pickle</code> serialization cost, yet eliminating feeder threads, pipes,
+    and out-of-band buffer flattening delivers major gains. <code>ObjectQueue</code> frames PEP 574 <code>PickleBuffer</code>
+    views inside the shared-memory slot and unpickles pure Python objects directly from <code>claim_get()</code>.
+    For deep learning, <code>TorchQueue</code> lazily loads <code>torch</code> (preserving zero mandatory dependencies) and adds
+    <code>inline</code> and <code>auto</code> tensor transport alongside PyTorch&rsquo;s <code>shared</code> handle reducers.
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>Object &amp; Tensor IPC Comparison</h3>
+        <p class="card-subtitle" id="objCardSubtitle">Switch between structured dicts, 1 MiB PEP 574 PickleBuffers, and PyTorch DataLoader tensor workloads.</p>
+      </div>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group" role="group" aria-label="High-level workload">
+        <span class="control-label">Suite</span>
+        <button type="button" class="preset-btn active" data-obj-view="dict">Python dict (SPSC &amp; MPSC)</button>
+        <button type="button" class="preset-btn" data-obj-view="oob">1 MiB PEP 574 PickleBuffer</button>
+        <button type="button" class="preset-btn" data-obj-view="torch">PyTorch Tensors (M4 Pro)</button>
+      </div>
+    </div>
+
+    <div class="sandbox-metrics" id="objMetrics"></div>
+
+    <div class="chart-stage">
+      <div class="chart-legend">
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> (<code>ObjectQueue</code> / <code>TorchQueue</code>)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-muted"></span>stdlib / <code>torch.multiprocessing.Queue</code></span>
+      </div>
+      <svg id="objSvg" class="chart-svg" viewBox="0 0 920 320" role="img" aria-label="ObjectQueue and TorchQueue benchmark chart"></svg>
+      <p class="chart-caption" id="objCaption"></p>
+    </div>
+  </div>
+</section>
+
+<section id="tradeoffs">
+  <div class="section-header">
+    <span class="section-num">&sect;06 &middot; ARCHITECTURAL TRADEOFFS &amp; CHOOSER</span>
+    <h2>Idle CPU, Memory Preallocation, and Choosing the Right Queue</h2>
+  </div>
+  <p>
+    Sub-microsecond wakeups while honoring Python <code>SIGINT</code> (<code>Ctrl-C</code>) require a deliberate engineering
+    tradeoff: blocked consumers sleep in kernel <code>futex</code> / <code>ulock</code> with a 5 ms signal-check quantum,
+    consuming <code>0.32&ndash;0.40%</code> of a single core while idle (versus <code>0.03%</code> for pipe-based
+    <code>multiprocessing.Queue</code>), and rings preallocate <code>capacity &times; slot_size</code> bytes up front.
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>Blocked Consumer Idle CPU Usage (<code>get(timeout=0.5)</code>, 3.0 s Window)</h3>
+        <p class="card-subtitle">Measured via <code>bench_idle_cpu.py</code> across all 5 native/object queues vs. stdlib <code>multiprocessing.Queue</code>.</p>
+      </div>
+    </div>
+    <div class="chart-stage">
+      <svg id="idleSvg" class="chart-svg" viewBox="0 0 920 220" role="img" aria-label="Idle consumer CPU percentage chart"></svg>
+      <p class="chart-caption" id="idleCaption"></p>
+    </div>
+  </div>
+
+  <div class="ab-grid">
+    <div class="ab-card highlight-good">
+      <h3>
+        <span>Choose <code>fast-multiprocessing</code> when</span>
+        <span class="badge badge-good">Fit</span>
+      </h3>
+      <ul>
+        <li>Worker IPC latency, tail <code>p99</code>, or pickle/pipe serialization bottlenecks throughput (including PyTorch <code>DataLoader</code> queues).</li>
+        <li>Serialized items or tensor handles fit within a bounded <code>slot_size</code> (rings reserve <code>capacity &times; slot_size</code> bytes in <code>/dev/shm</code> or POSIX shm).</li>
+        <li>You run on Linux <code>x86_64</code> (<code>glibc 2.28+</code>) or macOS <code>arm64</code> with CPython 3.11&ndash;3.14.</li>
+      </ul>
+    </div>
+    <div class="ab-card highlight-bad">
+      <h3>
+        <span>Keep stdlib <code>multiprocessing.Queue</code> when</span>
+        <span class="badge badge-bad">Boundary</span>
+      </h3>
+      <ul>
+        <li>Individual messages (not backed by PyTorch shared handles) have unbounded or unpredictable sizes exceeding a practical slot upper bound.</li>
+        <li>You need Windows or Linux ARM64 support, or untrusted cross-process boundaries where <code>pickle</code> is unsafe.</li>
+        <li>You require strictly ~0.03% idle CPU over hours with zero 5 ms signal polling wakeup.</li>
+      </ul>
+    </div>
+  </div>
+
+  <h3>Queue Class Selection Rubric</h3>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Queue Class</th>
+          <th>Topology</th>
+          <th>Payload Shape</th>
+          <th>Zero-Copy Claims</th>
+          <th>When to Pick It</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="is-fast">
+          <td><code>FixedSpscQueue</code></td>
+          <td class="mono">SPSC (1P&rarr;1C)</td>
+          <td>Fixed (<code>== record_size</code>)</td>
+          <td><code>claim_get</code>, <code>claim_put</code></td>
+          <td>Maximum throughput &amp; lowest overhead (up to 1.19B msgs/s packed).</td>
+        </tr>
+        <tr class="is-fast">
+          <td><code>SpscQueue</code></td>
+          <td class="mono">SPSC (1P&rarr;1C)</td>
+          <td>Variable (<code>0..=slot_size</code>)</td>
+          <td><code>claim_get</code>, <code>claim_put</code></td>
+          <td>1P/1C with variable message lengths or zero-copy <code>claim_put</code>.</td>
+        </tr>
+        <tr>
+          <td><code>FixedQueue</code></td>
+          <td class="mono">MPMC</td>
+          <td>Fixed (<code>== record_size</code>)</td>
+          <td><code>claim_get</code></td>
+          <td>Fixed-width structs, ticks, or headers shared across multiple producers/consumers.</td>
+        </tr>
+        <tr>
+          <td><code>Queue</code></td>
+          <td class="mono">MPMC</td>
+          <td>Variable (<code>0..=slot_size</code>)</td>
+          <td><code>claim_get</code></td>
+          <td>General-purpose bytes or buffers across multiple producers and consumers.</td>
+        </tr>
+        <tr>
+          <td><code>ObjectQueue</code></td>
+          <td class="mono">MPMC / SPSC</td>
+          <td>Pickled objects &le; <code>slot_size</code></td>
+          <td>Internal</td>
+          <td>Python dicts/objects, PEP 574 <code>PickleBuffer</code> / NumPy, or opt-in <code>reductions=True</code>.</td>
+        </tr>
+        <tr>
+          <td><code>TorchQueue</code></td>
+          <td class="mono">MPMC / SPSC</td>
+          <td>PyTorch tensors &amp; dicts</td>
+          <td>Internal</td>
+          <td>Drop-in <code>torch.multiprocessing.Queue</code> &amp; <code>DataLoader</code> context (<code>shared</code>/<code>inline</code>/<code>auto</code>).</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section id="full-ledger">
+  <div class="section-header">
+    <span class="section-num">&sect;07 &middot; COMPLETE BENCHMARK LEDGER &amp; METHODOLOGY</span>
+    <h2>Searchable Release Measurements &amp; Reproducibility</h2>
+  </div>
+  <p>
+    Every benchmark uses an untimed warmup followed by a <code>multiprocessing.Barrier</code>, auto-calibrates transfer counts to run
+    at least <code>1.0 s</code> (<code>0.5 s</code> on multi-mode sweeps) inside steady-state <code>perf_counter_ns()</code> worker loops,
+    and excludes interpreter startup and <code>join()</code>. Active RTT and Parked Wake RTT are measured via two-process
+    (<code>1P &rarr; 1C</code>) ping-pong echoes.
+  </p>
+
+  <div class="card">
+    <div class="card-header">
+      <div>
+        <h3>Complete Benchmark Explorer</h3>
+        <p class="card-subtitle">Filter across all 14 macOS suites, 14 Linux x86-64 suites, and the 13 macOS PyTorch tensor runs. Click any numeric header to sort.</p>
+      </div>
+      <span class="badge" id="ledgerCountBadge">0 rows</span>
+    </div>
+
+    <div class="sandbox-controls">
+      <div class="control-group">
+        <label class="control-label" for="ledgerPlatform">Platform</label>
+        <select id="ledgerPlatform" class="control-select">
+          <option value="all">Both Platforms (macOS + Linux)</option>
+          <option value="macos_arm64" selected>macOS arm64 (Apple M4 Pro)</option>
+          <option value="linux_x86_64">Linux x86-64 (AMD EPYC 7763)</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label class="control-label" for="ledgerSuite">Suite</label>
+        <select id="ledgerSuite" class="control-select">
+          <option value="all">All Suites</option>
+        </select>
+      </div>
+      <div class="control-group">
+        <label class="control-label" for="ledgerSearch">Filter</label>
+        <input id="ledgerSearch" class="control-input" type="search" placeholder="Queue, mode, 64 KiB, PickleBuffer...">
+      </div>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Suite &amp; Workload</th>
+            <th>Platform</th>
+            <th>Queue &amp; Path</th>
+            <th class="num"><button type="button" class="sort-btn is-sorted" data-sort-col="messages_per_second">Throughput &#9662;</button></th>
+            <th class="num"><button type="button" class="sort-btn" data-sort-col="gib_per_second">GiB/s</button></th>
+            <th class="num"><button type="button" class="sort-btn" data-sort-col="ns_per_message">ns/msg</button></th>
+            <th class="num"><button type="button" class="sort-btn" data-sort-col="roundtrip_p50_us">Active RTT (p50/p99)</button></th>
+            <th class="num"><button type="button" class="sort-btn" data-sort-col="parked_rtt_p50_us">Parked RTT (p50/p99)</button></th>
+            <th class="num"><button type="button" class="sort-btn" data-sort-col="speedup_throughput">vs. Baseline</button></th>
+          </tr>
+        </thead>
+        <tbody id="ledgerBody"></tbody>
+      </table>
+    </div>
+    <p class="chart-caption" id="ledgerCommandNote"></p>
+  </div>
+
+  <div class="method-grid">
+    <div class="failure-card">
+      <h3>Hardware &amp; Software Environments</h3>
+      <ul class="method-list">
+        <li><strong>macOS Apple Silicon:</strong> Apple M4 Pro (14 logical CPUs), <code>Darwin 27.2.0</code>, CPython <code>3.13.13</code>, unpinned P-core scheduling, 5 repeats per workload (PyTorch <code>2.15.0</code> single run, <code>file_system</code> sharing strategy).</li>
+        <li><strong>Linux x86-64:</strong> GitHub Actions <code>ubuntu-24.04</code> VM (<code>AMD EPYC 7763</code>, 2 vCPUs &mdash; 1 physical core &times; 2 SMT threads), <code>Linux 7.0.0-1017-azure</code>, <code>/dev/shm</code> <code>tmpfs</code>, CPython <code>3.13.18</code>, 3 repeats (pass <code>--pin-cpus auto</code> on bare-metal hosts).</li>
+        <li><strong>Build profile:</strong> Compiled Rust <code>release</code> wheels (<code>lto = "fat"</code>, <code>codegen-units = 1</code>) verified via <code>build_profile() == "release"</code>.</li>
+      </ul>
+    </div>
+    <div class="failure-card">
+      <h3>Reproduce Locally</h3>
+      <pre><code><span class="cm"># Full 14-suite release matrix (5 runs; writes benchmarks/results/)</span>
+<span class="fn">python</span> benchmarks/run_release_matrix.py <span class="nu">5</span>
+
+<span class="cm"># Individual workloads (add --pin-cpus auto on Linux):</span>
+<span class="fn">python</span> benchmarks/bench_queues.py --topology spsc --payload-size <span class="nu">64</span> --min-duration <span class="nu">1.0</span>
+<span class="fn">python</span> benchmarks/bench_payload_sweep.py --payload-sizes <span class="nu">64,1024,65536,1048576</span>
+<span class="fn">python</span> benchmarks/bench_batch.py --queue fixed-spsc --mode packed --batch-size <span class="nu">8192</span>
+<span class="fn">python</span> benchmarks/bench_torch.py --workload all --payload-sizes <span class="nu">64,65536,1048576</span></code></pre>
+    </div>
+  </div>
+</section>

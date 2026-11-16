@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en" data-design="flexoki">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{page_title}</title>
+  <meta name="description" content="{page_description}">
+  <link rel="icon" type="image/svg+xml" href="{asset_prefix}assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:ital,wght@0,400..600;1,400&family=Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400..500&display=swap">
+  <link rel="stylesheet" href="{asset_prefix}assets/styles.css">
+  {extra_head}
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-group">
+        <a class="brand-link" href="{asset_prefix}benchmarks/">
+          <span>fast-multiprocessing</span>
+        </a>
+        <span class="badge badge-accent">v{version}</span>
+      </div>
+      <nav class="topbar-nav" aria-label="Site sections">
+        {nav_links}
+        <span class="nav-sep" aria-hidden="true">/</span>
+        <a class="nav-link" href="https://github.com/nikhilmitrax/fast-multiprocessing/blob/master/docs/usage.md" target="_blank" rel="noopener noreferrer">Usage Guide &#8599;</a>
+        <a class="nav-link" href="{asset_prefix}assets/benchmark-data.json">Raw JSON</a>
+        <a class="nav-link" href="https://github.com/nikhilmitrax/fast-multiprocessing" target="_blank" rel="noopener noreferrer">GitHub &#8599;</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container">
+    {main_content}
+
+    <footer class="site-footer">
+      <div>
+        <strong>fast-multiprocessing</strong> <span class="mono">v{version}</span> &mdash; MIT License &middot; CPython 3.11&ndash;3.14 (Linux x86_64 &amp; macOS arm64)
+      </div>
+      <div class="footer-links">
+        <a href="{asset_prefix}assets/benchmark-data.json">Download benchmark-data.json</a>
+        <a href="https://github.com/nikhilmitrax/fast-multiprocessing/tree/master/benchmarks/results" target="_blank" rel="noopener noreferrer">Repo captures &#8599;</a>
+        <a href="https://github.com/nikhilmitrax/fast-multiprocessing/blob/master/README.md" target="_blank" rel="noopener noreferrer">README &#8599;</a>
+      </div>
+    </footer>
+  </main>
+
+  {body_scripts}
+</body>
+</html>
