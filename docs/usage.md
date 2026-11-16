@@ -1,8 +1,8 @@
 # Usage Guide
 
 This guide covers the public queue classes, process sharing, buffer protocols,
-packed batching, zero-copy slot claims, `ObjectQueue`, tuning, and lifecycle
-semantics for `fast-multiprocessing`.
+packed batching, zero-copy slot claims, `ObjectQueue`, `TorchQueue`, tuning,
+and lifecycle semantics for `fast-multiprocessing`.
 
 ## Queue Classes
 
@@ -16,7 +16,8 @@ Every native queue owns a fixed-capacity, power-of-two POSIX shared-memory ring
 | `FixedQueue(capacity=4096, record_size=64, producer_claim_limit=None, *, slot_size=None)` | MPMC | Exactly `record_size` bytes | `claim_get` |
 | `SpscQueue(capacity=4096, slot_size=4096)` | SPSC | `0 ..= slot_size` bytes | `claim_get`, `claim_put` |
 | `FixedSpscQueue(capacity=4096, record_size=64, *, slot_size=None)` | SPSC | Exactly `record_size` bytes | `claim_get`, `claim_put` |
-| `ObjectQueue(capacity=512, slot_size=65536, *, spsc=False, producer_claim_limit=None)` | MPMC or SPSC | Pickled object `<= slot_size` | Used internally |
+| `ObjectQueue(capacity=512, slot_size=65536, *, spsc=False, producer_claim_limit=None, reductions=False)` | MPMC or SPSC | Pickled object `<= slot_size` | Used internally |
+| `TorchQueue(maxsize=0, *, capacity=None, slot_size=65536, spsc=False, producer_claim_limit=None, tensor_mode="shared", inline_max_bytes=None)` | MPMC or SPSC | PyTorch tensors, dicts, and `ForkingPickler` reductions | Used internally |
 
 Both `FixedQueue` and `FixedSpscQueue` accept `slot_size=` as a keyword alias
 for `record_size` so factory code can instantiate any queue class uniformly.
@@ -268,14 +269,88 @@ with ObjectQueue(capacity=512, slot_size=131072, spsc=True) as oq:
   throughput and ~8.3–9.5x lower active round-trip latency on structured `dict`
   messages—and up to ~8.8x higher throughput (`48.8 GiB/s`) on `1 MiB`
   out-of-band `PickleBuffer` payloads (see the README benchmark tables).
-- Prefer stdlib `multiprocessing.Queue` when individual message sizes are
-  unbounded/unpredictable (exceeding a reasonable `slot_size`) or when sending OS
-  handles/sockets/pipes that rely on `multiprocessing.reduction` resource sharers.
+- Pass `reductions=True` to `ObjectQueue` to serialize with
+  `multiprocessing.reduction.ForkingPickler` instead of plain `pickle.dumps`,
+  enabling `ForkingPickler.register` reducers and OS file-descriptor passing via
+  `multiprocessing.reduction.DupFd` (the default `reductions=False` preserves the
+  fastest pure-`pickle` path).
+- Prefer stdlib `multiprocessing.Queue` when individual serialized payloads exceed
+  a bounded `slot_size` (and are not reduced into shared-memory handles).
+
+## `TorchQueue` and PyTorch `DataLoader`
+
+`TorchQueue` and `get_torch_context()` provide a drop-in replacement for
+`torch.multiprocessing.Queue` and `torch.utils.data.DataLoader` multiprocessing
+contexts with **zero mandatory runtime dependencies** (`torch` is imported lazily
+on construction and raises `ModuleNotFoundError` if PyTorch is not installed).
+
+### `tensor_mode` options
+
+- `"shared"` (default): Exact `torch.multiprocessing.Queue` semantics.
+  `ForkingPickler` runs PyTorch's shared-memory and CUDA IPC reducers so CPU
+  tensors are backed by PyTorch shared storage (`is_shared() == True`) and
+  CUDA tensors pass IPC handles regardless of `slot_size` (only the compact
+  reduction handle metadata lives in the ring slot).
+- `"inline"`: Serializes unshared strided CPU tensor bytes directly inside the
+  ring slot using PEP 574 `PickleBuffer` framing, avoiding per-tensor
+  shared-memory file/segment creation and fd passing on fresh per-batch tensors.
+  Received tensors are owned value copies (`is_shared() == False`), sibling
+  views preserve storage aliasing, slices of larger storages are compacted to
+  their element bytes when beneficial, and CUDA, sparse, quantized, nested, or
+  non-leaf autograd tensors fall back to PyTorch's standard reducer (`non-leaf`
+  tensors with `requires_grad=True` raise `RuntimeError`, matching
+  `torch.multiprocessing.Queue`).
+- `"auto"`: Hybrid transport. Keeps already-shared (`tensor.is_shared()`) CPU
+  tensors and non-CPU/special tensors on PyTorch's reducers, inlines fresh
+  unshared CPU tensors up to `inline_max_bytes` (default `slot_size - 1024`),
+  and automatically spills larger or cumulative multi-tensor payloads to PyTorch
+  shared memory instead of raising `ValueError`.
+
+### Compatibility, `maxsize`, and closing semantics
+
+- **`maxsize` and `capacity`:** `TorchQueue` accepts `maxsize` (`>= 0`, rounding
+  positive values up to a power-of-two ring `capacity`: `>= 2` for MPMC, `>= 1`
+  for `spsc=True`; `maxsize=0` defaults to `capacity=512`). Or pass `capacity=`
+  explicitly (not both). In `TorchMultiprocessingContext.Queue(0)`, unset
+  capacity defaults to `128`.
+- **Feeder-thread no-ops:** `cancel_join_thread()` and `join_thread()` are
+  provided for `multiprocessing.Queue` compatibility (`join_thread()` raises
+  `ValueError` if the handle is not closed yet).
+- **Local vs. global close:** Calling `queue.close()` closes only the local
+  handle (matching `torch.multiprocessing.Queue.close()` semantics so shutting
+  down a `DataLoader` worker or iterator does not disrupt sibling workers sharing
+  the ring). Call `queue.close(global_close=True)`, `queue.close_global()`, or
+  use a `with TorchQueue(...) as queue:` block in the owner process to close
+  the underlying ring globally.
+- **Linux sharing strategies:** Under PyTorch's `"file_descriptor"` sharing
+  strategy on Linux, PyTorch's `DupFd` reduction requires `slot_size` large
+  enough for serialized metadata and the `DupFd` state (the default
+  `slot_size=65536` has ample headroom). Avoid sharing a `TorchQueue` across
+  unrelated untrusted processes because `ForkingPickler` unpickling can execute
+  arbitrary code.
+
+```python
+import torch
+from torch.utils.data import DataLoader, TensorDataset
+from fast_multiprocessing import TorchQueue, get_torch_context
+
+if __name__ == "__main__":
+    with TorchQueue(maxsize=64, slot_size=65536, tensor_mode="auto") as tq:
+        tq.put({"x": torch.arange(6, dtype=torch.float32)})
+        got = tq.get()
+        assert torch.equal(got["x"], torch.arange(6, dtype=torch.float32))
+
+    ctx = get_torch_context("spawn", capacity=64, slot_size=65536, tensor_mode="auto")
+    dataset = TensorDataset(torch.arange(16, dtype=torch.float32).reshape(8, 2))
+    loader = DataLoader(dataset, batch_size=4, num_workers=2, multiprocessing_context=ctx)
+    total = sum(batch[0].shape[0] for batch in loader)
+    assert total == 8
+```
 
 ## Tuning Checklist
 
 1. **Choose the most specific topology**: `FixedSpscQueue` > `SpscQueue` >
-   `FixedQueue` > `Queue` > `ObjectQueue`.
+   `FixedQueue` > `Queue` > `ObjectQueue` > `TorchQueue`.
 2. **Page-align ring payload regions** when using large batch wraparounds: when
    `capacity * slot_size` is a multiple of the OS page size (`4 KiB` on Linux
    x86-64, `16 KiB` on Apple Silicon), double-mapped virtual memory is activated

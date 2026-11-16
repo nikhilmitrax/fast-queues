@@ -35,11 +35,22 @@ from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue  # noqa: E
 from fast_multiprocessing import ObjectQueue as FastObjectQueue  # noqa: E402
 from fast_multiprocessing import Queue as FastQueue  # noqa: E402
 from fast_multiprocessing import SpscQueue as FastSpscQueue  # noqa: E402
+from fast_multiprocessing import TorchQueue as FastTorchQueue  # noqa: E402
 from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
 
 
 def _load_torch_info():
     return load_torch_info()
+
+
+def _require_torch():
+    try:
+        import torch  # type: ignore
+    except ImportError as exc:
+        raise SystemExit(
+            "PyTorch ('torch') is required for tensor_* payload benchmarks"
+        ) from exc
+    return torch
 
 
 @dataclass
@@ -96,6 +107,12 @@ def _make_payload(payload_kind: str, payload_size: int) -> object:
             {"id": 42, "tag": "frame", "shape": [payload_size]},
             bytearray(b"x" * payload_size),
         )
+    if payload_kind in {"tensor_shared", "tensor_fresh"}:
+        torch = _require_torch()
+        tensor = torch.ones(payload_size, dtype=torch.uint8)
+        if payload_kind == "tensor_shared":
+            tensor.share_memory_()
+        return tensor
     raise ValueError(f"unknown payload_kind {payload_kind}")
 
 
@@ -108,15 +125,26 @@ def _producer(
     timing_q: Any,
     pinned_cpus: list[int] | None,
     worker_slot: int,
+    clone_per_send: bool = False,
 ) -> None:
     apply_worker_affinity(pinned_cpus, worker_slot)
-    for _ in range(warmup_count):
-        q.put(payload)
-    barrier.wait()
-    started_ns = time.perf_counter_ns()
-    for _ in range(timed_count):
-        q.put(payload)
-    finished_ns = time.perf_counter_ns()
+    if clone_per_send:
+        clone_fn = getattr(payload, "clone")
+        for _ in range(warmup_count):
+            q.put(clone_fn())
+        barrier.wait()
+        started_ns = time.perf_counter_ns()
+        for _ in range(timed_count):
+            q.put(clone_fn())
+        finished_ns = time.perf_counter_ns()
+    else:
+        for _ in range(warmup_count):
+            q.put(payload)
+        barrier.wait()
+        started_ns = time.perf_counter_ns()
+        for _ in range(timed_count):
+            q.put(payload)
+        finished_ns = time.perf_counter_ns()
     timing_q.put((started_ns, finished_ns))
 
 
@@ -165,6 +193,8 @@ def _measure_throughput_once(
     timed_total: int,
     explicit_warmup: int | None,
     pinned_cpus: list[int] | None,
+    *,
+    clone_per_send: bool = False,
 ) -> tuple[float, int, int]:
     if timed_total % producers != 0 or timed_total % consumers != 0:
         raise ValueError("messages must divide evenly across producers and consumers")
@@ -207,6 +237,7 @@ def _measure_throughput_once(
                 timing_q,
                 pinned_cpus,
                 idx,
+                clone_per_send,
             ),
         )
         for idx in range(producers)
@@ -231,6 +262,7 @@ def _bench_roundtrip_latency(
     pinned_cpus: list[int] | None,
     *,
     idle_us: float = 0.0,
+    clone_per_send: bool = False,
 ) -> tuple[float, float, float]:
     request_q = queue_factory()
     response_q = queue_factory()
@@ -252,11 +284,13 @@ def _bench_roundtrip_latency(
             apply_worker_affinity(pinned_cpus, 0)
         worker.start()
         barrier.wait()
+        clone_fn = getattr(payload, "clone") if clone_per_send else None
         for idx in range(warmup_count + sample_count):
             if idle_s > 0.0:
                 time.sleep(idle_s)
+            msg = clone_fn() if clone_fn is not None else payload
             started_ns = time.perf_counter_ns()
-            request_q.put(payload)
+            request_q.put(msg)
             response_q.get()
             elapsed_us = (time.perf_counter_ns() - started_ns) / 1000.0
             if idx >= warmup_count:
@@ -339,6 +373,7 @@ def _bench_queue(
 ) -> BenchResult:
     ctx = mp.get_context(start_method)
     payload = _make_payload(payload_kind, payload_size)
+    clone_per_send = payload_kind == "tensor_fresh"
     producers, consumers = validate_topology_counts(topology)
     quantum = math.lcm(producers, consumers)
 
@@ -354,6 +389,7 @@ def _bench_queue(
             timed_total=count,
             explicit_warmup=explicit_warmup,
             pinned_cpus=pinned_cpus,
+            clone_per_send=clone_per_send,
         )
         return {
             "seconds": seconds,
@@ -389,6 +425,7 @@ def _bench_queue(
         payload=payload,
         pinned_cpus=pinned_cpus,
         idle_us=0.0,
+        clone_per_send=clone_per_send,
     )
     park_p50, park_p99, park_p999 = _bench_roundtrip_latency(
         ctx=ctx,
@@ -398,6 +435,7 @@ def _bench_queue(
         payload=payload,
         pinned_cpus=pinned_cpus,
         idle_us=parked_idle_us,
+        clone_per_send=clone_per_send,
     )
 
     mib = (messages * payload_size) / (1024 * 1024)
@@ -510,6 +548,77 @@ def _queue_factories(
                     lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=True),
                 )
             )
+    elif payload_kind in {"tensor_shared", "tensor_fresh"}:
+        _require_torch()
+        shared_slot = max(slot_size, 2048)
+        factories.append(
+            (
+                "fast_multiprocessing.TorchQueue (shared)",
+                lambda: FastTorchQueue(
+                    capacity=capacity, slot_size=shared_slot, spsc=False, tensor_mode="shared"
+                ),
+            )
+        )
+        if topology == "spsc":
+            factories.append(
+                (
+                    "fast_multiprocessing.TorchQueue (shared, spsc=True)",
+                    lambda: FastTorchQueue(
+                        capacity=capacity, slot_size=shared_slot, spsc=True, tensor_mode="shared"
+                    ),
+                )
+            )
+        if payload_kind == "tensor_fresh":
+            factories.extend(
+                [
+                    (
+                        "fast_multiprocessing.TorchQueue (inline)",
+                        lambda: FastTorchQueue(
+                            capacity=capacity,
+                            slot_size=object_slot,
+                            spsc=False,
+                            tensor_mode="inline",
+                        ),
+                    ),
+                    (
+                        "fast_multiprocessing.TorchQueue (auto)",
+                        lambda: FastTorchQueue(
+                            capacity=capacity,
+                            slot_size=object_slot,
+                            spsc=False,
+                            tensor_mode="auto",
+                        ),
+                    ),
+                ]
+            )
+            if topology == "spsc":
+                factories.extend(
+                    [
+                        (
+                            "fast_multiprocessing.TorchQueue (inline, spsc=True)",
+                            lambda: FastTorchQueue(
+                                capacity=capacity,
+                                slot_size=object_slot,
+                                spsc=True,
+                                tensor_mode="inline",
+                            ),
+                        ),
+                        (
+                            "fast_multiprocessing.TorchQueue (auto, spsc=True)",
+                            lambda: FastTorchQueue(
+                                capacity=capacity,
+                                slot_size=object_slot,
+                                spsc=True,
+                                tensor_mode="auto",
+                            ),
+                        ),
+                    ]
+                )
+        torch_queue, _torch_version = _load_torch_info()
+        if torch_queue is None:
+            raise SystemExit("PyTorch ('torch') is required for tensor_* payload benchmarks")
+        factories.append(("torch.multiprocessing.Queue", lambda: torch_queue(maxsize=capacity)))
+        return factories
     else:
         raise ValueError(f"unknown payload_kind {payload_kind}")
 
@@ -538,7 +647,11 @@ def main() -> None:
     parser.add_argument("--capacity", type=int, default=4096)
     parser.add_argument("--slot-size", type=int, default=4096)
     parser.add_argument("--topology", choices=["spsc", "mpsc", "mpmc"], default="spsc")
-    parser.add_argument("--payload-kind", choices=["bytes", "dict", "oob"], default="bytes")
+    parser.add_argument(
+        "--payload-kind",
+        choices=["bytes", "dict", "oob", "tensor_shared", "tensor_fresh"],
+        default="bytes",
+    )
     parser.add_argument(
         "--start-method",
         choices=["spawn", "fork", "forkserver"],

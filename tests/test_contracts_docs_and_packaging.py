@@ -6,6 +6,7 @@ import ast
 from collections.abc import Callable
 import gc
 import importlib.metadata
+import importlib.util
 import io
 import json
 import os
@@ -32,8 +33,11 @@ from fast_multiprocessing import (
     SlotReadView,
     SlotWriteView,
     SpscQueue,
+    TorchMultiprocessingContext,
+    TorchQueue,
     __version__,
     build_profile,
+    get_torch_context,
 )
 import scripts.check_release as release_checker
 
@@ -79,6 +83,8 @@ CORE_METHODS = (
 _PYTHON_FENCE_RE = re.compile(r"^```python[ \t]*\n(.*?)^```[ \t]*$", re.M | re.S)
 _SIG_CALL_RE = re.compile(r"(?:[a-z_]+\s*=\s*)?queue\.([a-z_]+)\((.*?)\)\s*->\s*([^\n]+)", re.S)
 _MP_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+multiprocessing\b", re.M)
+_TORCH_IMPORT_RE = re.compile(r"^\s*(?:import|from)\s+torch\b", re.M)
+_HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 _MYPY_STRICT_SNIPPET = """from __future__ import annotations
 
@@ -94,8 +100,11 @@ from fast_multiprocessing import (
     SlotReadView,
     SlotWriteView,
     SpscQueue,
+    TorchMultiprocessingContext,
+    TorchQueue,
     __version__,
     build_profile,
+    get_torch_context,
 )
 
 
@@ -203,8 +212,29 @@ def exercise_all() -> None:
         objs: list[object] = oq.get_many(2)
         assert len(objs) == 2 and item is not None
 
-    with ObjectQueue(capacity=4, slot_size=1024, spsc=False, producer_claim_limit=2) as oq_mpmc:
-        assert not oq_mpmc.spsc and oq_mpmc.producer_claim_limit == 2
+    with ObjectQueue(
+        capacity=4, slot_size=1024, spsc=False, producer_claim_limit=2, reductions=True
+    ) as oq_mpmc:
+        oq_red: bool = oq_mpmc.reductions
+        assert not oq_mpmc.spsc and oq_mpmc.producer_claim_limit == 2 and oq_red
+
+    with TorchQueue(maxsize=4, slot_size=1024, tensor_mode="auto", inline_max_bytes=256) as tq:
+        tq_max: int = tq.maxsize
+        tq_mode: str = tq.tensor_mode
+        tq_inline: int | None = tq.inline_max_bytes
+        tq.cancel_join_thread()
+        tq.join_thread()
+        tq.close(global_close=True)
+        tq.close_global()
+        assert tq_max == 4 and tq_mode == "auto" and tq_inline == 256
+
+    tctx: TorchMultiprocessingContext = get_torch_context(
+        "spawn", maxsize=4, slot_size=1024, tensor_mode="shared"
+    )
+    tctx_sub: TorchMultiprocessingContext = tctx.get_context("spawn")
+    tctx_sm: str | None = tctx_sub.get_start_method(allow_none=True)
+    with tctx_sub.Queue(4) as ctx_q:
+        assert tctx_sm in (None, "spawn", "fork", "forkserver") and ctx_q.maxsize >= 4
 
     try:
         with Queue(capacity=2, slot_size=8) as eq:
@@ -314,8 +344,11 @@ def test_public_exports_and_version() -> None:
         "SlotReadView",
         "SlotWriteView",
         "SpscQueue",
+        "TorchMultiprocessingContext",
+        "TorchQueue",
         "__version__",
         "build_profile",
+        "get_torch_context",
     }
     assert isinstance(__version__, str)
     assert __version__
@@ -655,7 +688,11 @@ def test_docs_python_code_blocks_execute_and_match_api(tmp_path: Path) -> None:
                 _verify_signature_block(code, doc_label, stub_methods)
                 continue
 
-            if "if __name__" in code or _MP_IMPORT_RE.search(code):
+            has_torch_import = bool(_TORCH_IMPORT_RE.search(code))
+            if has_torch_import and not _HAS_TORCH:
+                continue
+
+            if "if __name__" in code or _MP_IMPORT_RE.search(code) or has_torch_import:
                 script = tmp_path / f"doc_{total_blocks}.py"
                 script.write_text(code, encoding="utf-8")
                 proc = subprocess.run(

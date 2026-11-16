@@ -53,6 +53,9 @@ dev = [
   "mypy>=1.11",
   "maturin>=1.7",
 ]
+torch = [
+  "torch>=2.0",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

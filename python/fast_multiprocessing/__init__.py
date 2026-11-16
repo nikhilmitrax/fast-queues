@@ -11,6 +11,7 @@ from ._rust import (
     __version__,
     build_profile,
 )
+from ._torch_queue import TorchMultiprocessingContext, TorchQueue, get_torch_context
 
 __all__ = [
     "FixedQueue",
@@ -20,6 +21,9 @@ __all__ = [
     "SlotReadView",
     "SlotWriteView",
     "SpscQueue",
+    "TorchMultiprocessingContext",
+    "TorchQueue",
     "__version__",
     "build_profile",
+    "get_torch_context",
 ]

@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
+import io
 import math
+from multiprocessing.reduction import ForkingPickler
 import pickle
 from queue import Empty
 import struct
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
 from ._rust import Queue, SpscQueue
 
@@ -32,6 +34,34 @@ def _dump_parts(obj: Any) -> tuple[bytes, list[memoryview]]:
     except Exception:
         for buf in buffers:
             buf.release()
+        raise
+    return data, buffers
+
+
+def _dump_parts_with_reductions(
+    obj: Any,
+    custom_reducers: Mapping[type[Any], Callable[[Any], Any]] | None = None,
+) -> tuple[bytes, list[memoryview]]:
+    buffers: list[memoryview] = []
+
+    def _buffer_callback(pb: pickle.PickleBuffer) -> bool:
+        try:
+            raw = pb.raw()
+        except BufferError:
+            return True
+        buffers.append(raw)
+        return False
+
+    buf = io.BytesIO()
+    try:
+        pickler = ForkingPickler(buf, 5, True, _buffer_callback)
+        if custom_reducers:
+            pickler.dispatch_table.update(custom_reducers)
+        pickler.dump(obj)
+        data = buf.getvalue()
+    except Exception:
+        for view in buffers:
+            view.release()
         raise
     return data, buffers
 
@@ -123,11 +153,13 @@ def _closed_error_with_sent(sent: int = 0) -> RuntimeError:
 def _reconstruct_object_queue(
     raw_queue: Queue | SpscQueue,
     spsc: bool,
+    reductions: bool = False,
 ) -> ObjectQueue:
     obj = ObjectQueue.__new__(ObjectQueue)
     obj._queue = raw_queue
     obj._spsc = spsc
     obj._pending_raw = None
+    obj._reductions = reductions
     return obj
 
 
@@ -144,7 +176,7 @@ class ObjectQueue:
     execute arbitrary Python code.
     """
 
-    __slots__ = ("_queue", "_spsc", "_pending_raw")
+    __slots__ = ("_queue", "_spsc", "_pending_raw", "_reductions")
 
     def __init__(
         self,
@@ -153,6 +185,7 @@ class ObjectQueue:
         *,
         spsc: bool = False,
         producer_claim_limit: int | None = None,
+        reductions: bool = False,
     ) -> None:
         if spsc:
             if producer_claim_limit is not None:
@@ -162,11 +195,12 @@ class ObjectQueue:
             self._queue = Queue(capacity, slot_size, producer_claim_limit)
         self._spsc = bool(spsc)
         self._pending_raw: bytes | None = None
+        self._reductions = bool(reductions)
 
     def __reduce__(
         self,
-    ) -> tuple[Callable[[Queue | SpscQueue, bool], ObjectQueue], tuple[Queue | SpscQueue, bool]]:
-        return (_reconstruct_object_queue, (self._queue, self._spsc))
+    ) -> tuple[Callable[..., ObjectQueue], tuple[Any, ...]]:
+        return (_reconstruct_object_queue, (self._queue, self._spsc, self._reductions))
 
     @property
     def capacity(self) -> int:
@@ -187,8 +221,19 @@ class ObjectQueue:
         return None
 
     @property
+    def reductions(self) -> bool:
+        return self._reductions
+
+    @property
     def closed(self) -> bool:
         return self._queue.closed
+
+    def _serialize_item(self, obj: Any) -> tuple[bytes, list[memoryview], list[Any]]:
+        if self._reductions:
+            data, buffers = _dump_parts_with_reductions(obj)
+            return data, buffers, []
+        data, buffers = _dump_parts(obj)
+        return data, buffers, []
 
     def put(
         self,
@@ -197,7 +242,7 @@ class ObjectQueue:
         timeout: float | None = None,
     ) -> None:
         _validate_timeout(block, timeout)
-        data, buffers = _dump_parts(obj)
+        data, buffers, keepalive = self._serialize_item(obj)
         try:
             if not buffers:
                 self._queue.put(data, block=block, timeout=timeout)
@@ -235,6 +280,7 @@ class ObjectQueue:
         finally:
             for buf in buffers:
                 buf.release()
+            keepalive.clear()
 
     def put_nowait(self, obj: Any) -> None:
         self.put(obj, block=False)
@@ -260,12 +306,13 @@ class ObjectQueue:
         _validate_timeout(block, timeout)
         frames: list[bytes | bytearray] = []
         for obj in items:
-            data, buffers = _dump_parts(obj)
+            data, buffers, keepalive = self._serialize_item(obj)
             try:
                 frames.append(_pack_frame(data, buffers))
             finally:
                 for buf in buffers:
                     buf.release()
+                keepalive.clear()
         if not frames:
             sent = self._queue.put_many(frames, block=block, timeout=timeout)
             if self._queue.closed:
@@ -318,7 +365,7 @@ class ObjectQueue:
     def close(self) -> None:
         self._queue.close()
 
-    def __enter__(self) -> ObjectQueue:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(

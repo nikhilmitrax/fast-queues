@@ -1,3 +1,4 @@
+import importlib.util
 import json
 import multiprocessing as mp
 import os
@@ -13,6 +14,9 @@ import benchmarks.bench_idle_cpu as idle_cpu_bench
 import benchmarks.bench_payload_sweep as payload_sweep_bench
 import benchmarks.bench_put_from as put_from_bench
 import benchmarks.bench_queues as queues_bench
+import benchmarks.bench_torch as torch_bench
+
+_HAS_TORCH = importlib.util.find_spec("torch") is not None
 
 
 class BenchmarkHarnessTests(unittest.TestCase):
@@ -383,6 +387,138 @@ class BenchmarkHarnessTests(unittest.TestCase):
         self.assertIsNotNone(get_into_bench)
         self.assertIsNotNone(payload_sweep_bench)
         self.assertIsNotNone(idle_cpu_bench)
+        self.assertIsNotNone(torch_bench)
+
+    def test_bench_torch_validation_helpers(self) -> None:
+        self.assertEqual(torch_bench._parse_payload_sizes("64, 4096 , 65536"), [64, 4096, 65536])
+        with self.assertRaises(ValueError):
+            torch_bench._parse_payload_sizes("")
+        with self.assertRaises(ValueError):
+            torch_bench._parse_payload_sizes("0,64")
+        self.assertEqual(torch_bench._capacity_for_payload(64), 1024)
+        self.assertEqual(torch_bench._capacity_for_payload(4096), 512)
+        self.assertEqual(torch_bench._capacity_for_payload(65_536), 128)
+        self.assertEqual(torch_bench._capacity_for_payload(1_048_576), 32)
+        entries = torch_bench._queue_entries(
+            torch_queue_cls=object,
+            workload="fresh",
+            topology="spsc",
+            capacity=16,
+            payload_size=64,
+        )
+        names = [name for name, _, _, _ in entries]
+        self.assertIn("fast_multiprocessing.TorchQueue (shared)", names)
+        self.assertIn("fast_multiprocessing.TorchQueue (inline, spsc=True)", names)
+        self.assertIn("fast_multiprocessing.TorchQueue (auto, spsc=True)", names)
+        self.assertIn("torch.multiprocessing.Queue", names)
+
+    def test_bench_torch_and_tensor_queues_require_torch_cleanly(self) -> None:
+        for script, argv in (
+            (
+                "benchmarks/bench_queues.py",
+                [
+                    "benchmarks/bench_queues.py",
+                    "--payload-kind",
+                    "tensor_shared",
+                    "--json-only",
+                ],
+            ),
+            (
+                "benchmarks/bench_torch.py",
+                ["benchmarks/bench_torch.py", "--json-only"],
+            ),
+        ):
+            code = (
+                "import runpy, sys\n"
+                "sys.modules['torch'] = None\n"
+                "sys.modules['torch.multiprocessing'] = None\n"
+                f"sys.argv = {argv!r}\n"
+                f"runpy.run_path({script!r}, run_name='__main__')\n"
+            )
+            proc = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            combined = proc.stdout + proc.stderr
+            self.assertIn("PyTorch", combined)
+
+    @unittest.skipUnless(_HAS_TORCH, "requires optional torch package")
+    def test_bench_queues_tensor_payload_smoke(self) -> None:
+        for kind in ("tensor_shared", "tensor_fresh"):
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "benchmarks/bench_queues.py",
+                    "--payload-kind",
+                    kind,
+                    "--messages",
+                    "8",
+                    "--payload-size",
+                    "64",
+                    "--capacity",
+                    "16",
+                    "--slot-size",
+                    "1024",
+                    "--topology",
+                    "spsc",
+                    "--json-only",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+            records = json.loads(proc.stdout)
+            queue_names = {r["queue"] for r in records}
+            self.assertIn("torch.multiprocessing.Queue", queue_names)
+            self.assertIn("fast_multiprocessing.TorchQueue (shared)", queue_names)
+            for r in records:
+                self.assertEqual(r["payload_kind"], kind)
+                self.assertGreater(r["messages_per_second"], 0.0)
+                self.assertLessEqual(r["roundtrip_p50_us"], r["roundtrip_p99_us"])
+
+    @unittest.skipUnless(_HAS_TORCH, "requires optional torch package")
+    def test_bench_torch_cli_json_smoke(self) -> None:
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "benchmarks/bench_torch.py",
+                "--workload",
+                "all",
+                "--payload-sizes",
+                "64",
+                "--messages",
+                "8",
+                "--warmup-messages",
+                "2",
+                "--roundtrip-messages",
+                "4",
+                "--parked-roundtrip-messages",
+                "2",
+                "--parked-idle-us",
+                "50",
+                "--capacity",
+                "16",
+                "--topology",
+                "spsc",
+                "--json-only",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        records = json.loads(proc.stdout)
+        workloads = {r["workload"] for r in records}
+        self.assertEqual(workloads, {"shared", "fresh", "batch_dict"})
+        queues = {r["queue"] for r in records}
+        self.assertIn("fast_multiprocessing.TorchQueue (shared)", queues)
+        self.assertIn("fast_multiprocessing.TorchQueue (inline, spsc=True)", queues)
+        self.assertIn("torch.multiprocessing.Queue", queues)
+        for r in records:
+            self.assertGreater(r["messages_per_second"], 0.0)
+            self.assertLessEqual(r["roundtrip_p50_us"], r["roundtrip_p99_us"])
 
 
 if __name__ == "__main__":
