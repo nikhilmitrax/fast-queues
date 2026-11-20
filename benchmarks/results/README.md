@@ -1,9 +1,10 @@
 # Benchmark Results
 
-This directory stores both the macOS Apple Silicon (`release-0.1.0-*.json`) and
-Linux x86-64 (`linux-x86_64/release-0.1.0-*.json`) 0.1.0 release benchmark
-captures that back the tables in [the root README](../../README.md), alongside
-historical pre-0.1.0 optimization runs (`local-*.json`).
+This directory stores the macOS Apple Silicon (`release-0.1.0-*.json`),
+Linux x86-64 AMD EPYC (`linux-x86_64/release-0.1.0-*.json`), and
+Linux x86-64 Intel Xeon (`linux-x86_64-xeon/release-0.1.0-*.json`) 0.1.0 release
+benchmark captures that back the tables in [the root README](../../README.md),
+alongside historical pre-0.1.0 optimization runs (`local-*.json`).
 
 ## Methodology & JSON Schema
 
@@ -22,7 +23,7 @@ Every throughput benchmark uses an untimed warmup followed by a
    run for at least `--min-duration` seconds (`1.0 s` for core queue and batch
    workloads, `0.5 s` for multi-mode payload/buffer sweeps).
 4. **Statistical aggregation:** Each release workload runs **5 times** on macOS
-   (**3 times** on the GitHub Actions Linux runner). Every
+   (**3 times** on the Linux x86-64 VMs). Every
    `release-0.1.0-*.json` file stores `cpu_brand`, `os_kernel`, `machine`,
    `platform`, `python`, `command`, `repeats`, all raw `runs`, and a `summary`
    array reporting `median`, `iqr`, `q25`, `q75`, `min`, `max`, and `mean` across
@@ -49,7 +50,7 @@ Every throughput benchmark uses an untimed warmup followed by a
 
 ## 0.1.0 release measurements
 
-Both capture sets include all 14 `release-0.1.0-*.json` suites (including
+All three capture sets include all 14 `release-0.1.0-*.json` suites (including
 `bench_idle_cpu.py`, `bench_payload_sweep.py`, and `--payload-kind oob`), with
 `README.md` reporting the `median` (± `iqr`) from each file's `summary` block:
 
@@ -58,6 +59,10 @@ Both capture sets include all 14 `release-0.1.0-*.json` suites (including
 - `linux-x86_64/release-0.1.0-*.json` (14 files): GitHub Actions `ubuntu-24.04`
   runner (`AMD EPYC 7763 64-Core Processor`, `2` vCPUs / `1` core × `2` SMT
   threads, `Linux 7.0.0-1017-azure`, `/dev/shm` `tmpfs`, CPython `3.13.18`,
+  `python benchmarks/run_release_matrix.py 3`).
+- `linux-x86_64-xeon/release-0.1.0-*.json` (14 files): Debian 12 cloud VM
+  (`Intel(R) Xeon(R) Platinum 8481C`, `2` vCPUs / `2` cores × `1` thread per
+  core, `Linux 6.12.105+`, `/dev/shm` `tmpfs`, CPython `3.11.2`,
   `python benchmarks/run_release_matrix.py 3`).
 
 ## Historical optimization runs

@@ -1,0 +1,175 @@
+{
+  "command": "python benchmarks/bench_batch.py --queue queue --topology mpsc --mode packed --payload-size 64 --slot-size 64 --min-duration 1.0 --capacity 8192 --batch-size 4096",
+  "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+  "machine": "x86_64",
+  "os_kernel": "Linux 6.12.105+",
+  "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+  "python": "3.11.2",
+  "repeats": 3,
+  "runs": [
+    [
+      {
+        "batch_size": 4096,
+        "capacity": 8192,
+        "consumers": 1,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 1.4097171306212464,
+        "machine": "x86_64",
+        "messages": 25067520,
+        "messages_per_second": 23651128.799332865,
+        "mib_per_second": 1443.5503417561563,
+        "mode": "packed",
+        "ns_per_message": 42.28128003887102,
+        "os_kernel": "Linux 6.12.105+",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "producer_claim_limit": null,
+        "producers": 4,
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "seconds": 1.059886833,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "mpsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 4096,
+        "capacity": 8192,
+        "consumers": 1,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 1.459685385188317,
+        "machine": "x86_64",
+        "messages": 27672576,
+        "messages_per_second": 24489456.999347594,
+        "mib_per_second": 1494.7178344328365,
+        "mode": "packed",
+        "ns_per_message": 40.833898441547326,
+        "os_kernel": "Linux 6.12.105+",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "producer_claim_limit": null,
+        "producers": 4,
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "seconds": 1.129979158,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "mpsc",
+        "warmup_messages": 16384
+      }
+    ],
+    [
+      {
+        "batch_size": 4096,
+        "capacity": 8192,
+        "consumers": 1,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "fast_multiprocessing_build_profile": "release",
+        "gib_per_second": 1.5151684453239218,
+        "machine": "x86_64",
+        "messages": 28246016,
+        "messages_per_second": 25420308.283583626,
+        "mib_per_second": 1551.532488011696,
+        "mode": "packed",
+        "ns_per_message": 39.338625985342496,
+        "os_kernel": "Linux 6.12.105+",
+        "payload_size": 64,
+        "pinned_cpus": null,
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "producer_claim_limit": null,
+        "producers": 4,
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "seconds": 1.111159459,
+        "slot_size": 64,
+        "start_method": "spawn",
+        "topology": "mpsc",
+        "warmup_messages": 16384
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "batch_size": 4096,
+      "capacity": 8192,
+      "metrics": {
+        "gib_per_second": {
+          "iqr": 0.05272565735133794,
+          "max": 1.5151684453239218,
+          "mean": 1.4615236537111616,
+          "median": 1.459685385188317,
+          "min": 1.4097171306212464,
+          "q25": 1.4347012579047815,
+          "q75": 1.4874269152561195
+        },
+        "messages": {
+          "iqr": 1589248.0,
+          "max": 28246016.0,
+          "mean": 26995370.666666668,
+          "median": 27672576.0,
+          "min": 25067520.0,
+          "q25": 26370048.0,
+          "q75": 27959296.0
+        },
+        "messages_per_second": {
+          "iqr": 884589.7421253845,
+          "max": 25420308.283583626,
+          "mean": 24520298.02742136,
+          "median": 24489456.999347594,
+          "min": 23651128.799332865,
+          "q25": 24070292.899340227,
+          "q75": 24954882.64146561
+        },
+        "mib_per_second": {
+          "iqr": 53.99107312777005,
+          "max": 1551.532488011696,
+          "mean": 1496.6002214002294,
+          "median": 1494.7178344328365,
+          "min": 1443.5503417561563,
+          "q25": 1469.1340880944963,
+          "q75": 1523.1251612222663
+        },
+        "ns_per_message": {
+          "iqr": 1.471327026764257,
+          "max": 42.28128003887102,
+          "mean": 40.81793482192028,
+          "median": 40.833898441547326,
+          "min": 39.338625985342496,
+          "q25": 40.08626221344491,
+          "q75": 41.55758924020917
+        },
+        "seconds": {
+          "iqr": 0.03504616250000003,
+          "max": 1.129979158,
+          "mean": 1.1003418166666667,
+          "median": 1.111159459,
+          "min": 1.059886833,
+          "q25": 1.0855231459999999,
+          "q75": 1.1205693085
+        },
+        "warmup_messages": {
+          "iqr": 0.0,
+          "max": 16384.0,
+          "mean": 16384.0,
+          "median": 16384.0,
+          "min": 16384.0,
+          "q25": 16384.0,
+          "q75": 16384.0
+        }
+      },
+      "mode": "packed",
+      "payload_size": 64,
+      "queue": "fast_multiprocessing.Queue",
+      "repeats": 3,
+      "slot_size": 64,
+      "topology": "mpsc"
+    }
+  ]
+}

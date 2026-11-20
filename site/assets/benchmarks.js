@@ -298,7 +298,7 @@
     const oobSpd = oobSpsc ? oobSpsc.speedup_throughput : null;
     const dictSpd = dictSpsc ? dictSpsc.speedup_throughput : null;
 
-    const torchQual = state.platform === "linux_x86_64" ? " (M4 Pro)" : "";
+    const torchQual = state.platform !== "macos_arm64" ? " (M4 Pro)" : "";
 
     gridEl.innerHTML =
       '<div class="tldr-item">' +
@@ -658,12 +658,16 @@
     const capEl = document.getElementById("topoCaption");
     if (capEl) {
       const platMeta = DATA.platforms[state.platform];
+      const is2vCpuLinux =
+        state.platform === "linux_x86_64" || state.platform === "linux_x86_64_xeon";
       const mpscNote =
-        state.platform === "linux_x86_64" &&
+        is2vCpuLinux &&
         (state.topoSuite === "queues-mpsc-64b" ||
           state.topoSuite === "queues-mpmc-64b" ||
           state.topoSuite === "packed-batches")
-          ? " On this 2-vCPU (1 core × 2 SMT) Linux VM, 5- and 8-worker MPSC/MPMC runs oversubscribe hardware threads."
+          ? state.platform === "linux_x86_64_xeon"
+            ? " On this 2-vCPU (2 physical cores) Linux VM, 5- and 8-worker MPSC/MPMC runs oversubscribe CPU cores."
+            : " On this 2-vCPU (1 core × 2 SMT) Linux VM, 5- and 8-worker MPSC/MPMC runs oversubscribe hardware threads."
           : "";
       capEl.textContent =
         "Captured on " +
@@ -1980,6 +1984,7 @@
           s.commands[state.ledgerPlatform] ||
           s.commands.macos_arm64 ||
           s.commands.linux_x86_64 ||
+          s.commands.linux_x86_64_xeon ||
           "";
         cmdNote.innerHTML = "Reproduce command: <code>" + esc(cmd) + "</code>";
       } else {
@@ -2144,6 +2149,9 @@
     if (platParam === "linux" || platParam === "linux_x86_64") {
       state.platform = "linux_x86_64";
       state.ledgerPlatform = "linux_x86_64";
+    } else if (platParam === "xeon" || platParam === "linux_x86_64_xeon") {
+      state.platform = "linux_x86_64_xeon";
+      state.ledgerPlatform = "linux_x86_64_xeon";
     }
     populateSuiteSelect();
     const platSel = document.getElementById("ledgerPlatform");

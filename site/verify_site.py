@@ -213,8 +213,9 @@ def _verify_data(data_path: Path, benchmarks_html: Path) -> None:
     doc = json.loads(data_path.read_text(encoding="utf-8"))
     _require("macos_arm64" in doc["platforms"], "missing macos_arm64 platform metadata")
     _require("linux_x86_64" in doc["platforms"], "missing linux_x86_64 platform metadata")
+    _require("linux_x86_64_xeon" in doc["platforms"], "missing linux_x86_64_xeon platform metadata")
     _require(len(doc["suites"]) == 15, f"expected 15 suites (14 release + torch-macos), got {len(doc['suites'])}")
-    _require(len(doc["entries"]) == 217, f"expected 217 benchmark rows (102+102+13), got {len(doc['entries'])}")
+    _require(len(doc["entries"]) == 319, f"expected 319 benchmark rows (102+102+102+13), got {len(doc['entries'])}")
 
     logical_rows = [e for e in doc["entries"] if e.get("is_logical_bandwidth")]
     _require(len(logical_rows) > 0, "expected zero-copy / shared rows marked is_logical_bandwidth")

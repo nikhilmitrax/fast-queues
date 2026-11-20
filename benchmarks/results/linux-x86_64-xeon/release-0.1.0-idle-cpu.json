@@ -1,0 +1,361 @@
+{
+  "command": "python benchmarks/bench_idle_cpu.py --duration 3.0 --timeout 0.5",
+  "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+  "machine": "x86_64",
+  "os_kernel": "Linux 6.12.105+",
+  "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+  "python": "3.11.2",
+  "repeats": 3,
+  "runs": [
+    [
+      {
+        "child_cpu_s": 0.00614,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.20461362310844833,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.000777712999934
+      },
+      {
+        "child_cpu_s": 0.0062629999999999995,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2087139849610125,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.000757232999945
+      },
+      {
+        "child_cpu_s": 0.006099,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.20325873691809376,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0006090229999245
+      },
+      {
+        "child_cpu_s": 0.0070449999999999974,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2347785933738758,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.000699467000004
+      },
+      {
+        "child_cpu_s": 0.007144999999999999,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.23810870386487748,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0007302900000923
+      },
+      {
+        "child_cpu_s": 0.0011689999999999982,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.03891091909663931,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.004298091999999
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.007039999999999996,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2346094832640313,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.000731215999963
+      },
+      {
+        "child_cpu_s": 0.008216000000000003,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2738059147015836,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.000665638999976
+      },
+      {
+        "child_cpu_s": 0.008019,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.26723423588150125,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0007382750000033
+      },
+      {
+        "child_cpu_s": 0.006671,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.22231541977588612,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.0006915430000163
+      },
+      {
+        "child_cpu_s": 0.008230999999999997,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2742924799682097,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0008113970000068
+      },
+      {
+        "child_cpu_s": 0.0012949999999999993,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.04310342075876699,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.004401917999985
+      }
+    ],
+    [
+      {
+        "child_cpu_s": 0.007296000000000004,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.24314108318738167,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.Queue",
+        "wall_s": 3.000726945999986
+      },
+      {
+        "child_cpu_s": 0.008272000000000003,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.27567133264524374,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedQueue",
+        "wall_s": 3.0006747240000777
+      },
+      {
+        "child_cpu_s": 0.007321999999999997,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.24400907361170962,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.SpscQueue",
+        "wall_s": 3.0007080849999284
+      },
+      {
+        "child_cpu_s": 0.007753000000000005,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2583640549066865,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "wall_s": 3.000804427999924
+      },
+      {
+        "child_cpu_s": 0.008367999999999999,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.2788568796074047,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "wall_s": 3.0008225050000874
+      },
+      {
+        "child_cpu_s": 0.001296000000000002,
+        "cpu_brand": "Intel(R) Xeon(R) Platinum 8481C",
+        "cpu_percent_of_one_core": 0.04313636312343819,
+        "duration_s": 3.0,
+        "fast_multiprocessing_build_profile": "release",
+        "get_timeout_s": 0.5,
+        "machine": "x86_64",
+        "os_kernel": "Linux 6.12.105+",
+        "platform": "Linux-6.12.105+-x86_64-with-glibc2.36",
+        "python_version": "3.11.2",
+        "queue": "multiprocessing.Queue",
+        "wall_s": 3.0044257470000275
+      }
+    ]
+  ],
+  "summary": [
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.019263730039466687,
+          "max": 0.24314108318738167,
+          "mean": 0.2274547298532871,
+          "median": 0.2346094832640313,
+          "min": 0.20461362310844833,
+          "q25": 0.21961155318623982,
+          "q75": 0.2388752832257065
+        }
+      },
+      "queue": "fast_multiprocessing.Queue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.033478673842115614,
+          "max": 0.27567133264524374,
+          "mean": 0.25273041076928,
+          "median": 0.2738059147015836,
+          "min": 0.2087139849610125,
+          "q25": 0.24125994983129806,
+          "q75": 0.2747386236734137
+        }
+      },
+      "queue": "fast_multiprocessing.FixedQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.03198774948170374,
+          "max": 0.26723423588150125,
+          "mean": 0.23816734880376822,
+          "median": 0.24400907361170962,
+          "min": 0.20325873691809376,
+          "q25": 0.22363390526490168,
+          "q75": 0.2556216547466054
+        }
+      },
+      "queue": "fast_multiprocessing.SpscQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.018024317565400183,
+          "max": 0.2583640549066865,
+          "mean": 0.2384860226854828,
+          "median": 0.2347785933738758,
+          "min": 0.22231541977588612,
+          "q25": 0.22854700657488097,
+          "q75": 0.24657132414028116
+        }
+      },
+      "queue": "fast_multiprocessing.FixedSpscQueue",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.020374087871263602,
+          "max": 0.2788568796074047,
+          "mean": 0.2637526878134973,
+          "median": 0.2742924799682097,
+          "min": 0.23810870386487748,
+          "q25": 0.2562005919165436,
+          "q75": 0.2765746797878072
+        }
+      },
+      "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+      "repeats": 3
+    },
+    {
+      "metrics": {
+        "cpu_percent_of_one_core": {
+          "iqr": 0.0021127220133994457,
+          "max": 0.04313636312343819,
+          "mean": 0.04171690099294816,
+          "median": 0.04310342075876699,
+          "min": 0.03891091909663931,
+          "q25": 0.041007169927703147,
+          "q75": 0.04311989194110259
+        }
+      },
+      "queue": "multiprocessing.Queue",
+      "repeats": 3
+    }
+  ]
+}

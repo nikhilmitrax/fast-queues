@@ -3,7 +3,7 @@
   <h1>Shared-Memory IPC at Hardware Speed</h1>
   <p class="subtitle">
     Release-build throughput, active hot-path vs. kernel-parked round-trip latency, payload scaling,
-    and buffer-copy tradeoffs across <strong>28 release JSON captures</strong> on macOS Apple Silicon and Linux x86-64,
+    and buffer-copy tradeoffs across <strong>42 release JSON captures</strong> on macOS Apple Silicon and Linux x86-64,
     plus Apple M4 Pro PyTorch tensor transport measurements.
   </p>
 
@@ -12,6 +12,7 @@
       <span class="control-label">Platform</span>
       <button type="button" class="preset-btn active" data-global-platform="macos_arm64">Apple M4 Pro &middot; macOS arm64 (5 runs)</button>
       <button type="button" class="preset-btn" data-global-platform="linux_x86_64">AMD EPYC 7763 &middot; Linux x86-64 (3 runs)</button>
+      <button type="button" class="preset-btn" data-global-platform="linux_x86_64_xeon">Intel Xeon 8481C &middot; Linux x86-64 (3 runs)</button>
     </div>
     <div class="hero-hw-meta mono" id="heroHwMeta">
       <span>14 logical CPUs &middot; Darwin 27.2.0 &middot; CPython 3.13.13</span>
@@ -126,9 +127,9 @@
     64 KiB and above.
   </p>
   <p>
-    At <code>1 MiB</code>, copying modes plateau near memory bandwidth (<code>55.6 GiB/s</code> on M4 Pro; <code>11.0 GiB/s</code> on the Linux VM),
+    At <code>1 MiB</code>, copying modes plateau near memory bandwidth (<code>55.6 GiB/s</code> on M4 Pro; <code>11.0&ndash;13.1 GiB/s</code> on the Linux VMs),
     while zero-copy <code>claim_put()</code>/<code>claim_get()</code> only updates an 8-byte slot header without copying payload bytes&mdash;staying flat
-    at ~2.2M msgs/s (macOS) and ~255k msgs/s (Linux). Because no payload copy occurs on claim paths, their <code>GiB/s</code> figures represent
+    at ~2.2M msgs/s (macOS), ~255k msgs/s (EPYC), and ~588k msgs/s (Xeon). Because no payload copy occurs on claim paths, their <code>GiB/s</code> figures represent
     <strong>logical (nominal) payload throughput</strong> (<code>payload_size &times; msgs/s</code>).
   </p>
 
@@ -445,7 +446,7 @@
     <div class="card-header">
       <div>
         <h3>Complete Benchmark Explorer</h3>
-        <p class="card-subtitle">Filter across all 14 macOS suites, 14 Linux x86-64 suites, and the 13 macOS PyTorch tensor runs. Click any numeric header to sort.</p>
+        <p class="card-subtitle">Filter across all 14 macOS suites, 28 Linux x86-64 suites (AMD EPYC + Intel Xeon), and the 13 macOS PyTorch tensor runs. Click any numeric header to sort.</p>
       </div>
       <span class="badge" id="ledgerCountBadge">0 rows</span>
     </div>
@@ -454,9 +455,10 @@
       <div class="control-group">
         <label class="control-label" for="ledgerPlatform">Platform</label>
         <select id="ledgerPlatform" class="control-select">
-          <option value="all">Both Platforms (macOS + Linux)</option>
+          <option value="all">All Platforms (macOS + Linux)</option>
           <option value="macos_arm64" selected>macOS arm64 (Apple M4 Pro)</option>
           <option value="linux_x86_64">Linux x86-64 (AMD EPYC 7763)</option>
+          <option value="linux_x86_64_xeon">Linux x86-64 (Intel Xeon 8481C)</option>
         </select>
       </div>
       <div class="control-group">
@@ -497,7 +499,8 @@
       <h3>Hardware &amp; Software Environments</h3>
       <ul class="method-list">
         <li><strong>macOS Apple Silicon:</strong> Apple M4 Pro (14 logical CPUs), <code>Darwin 27.2.0</code>, CPython <code>3.13.13</code>, unpinned P-core scheduling, 5 repeats per workload (PyTorch <code>2.15.0</code> single run, <code>file_system</code> sharing strategy).</li>
-        <li><strong>Linux x86-64:</strong> GitHub Actions <code>ubuntu-24.04</code> VM (<code>AMD EPYC 7763</code>, 2 vCPUs &mdash; 1 physical core &times; 2 SMT threads), <code>Linux 7.0.0-1017-azure</code>, <code>/dev/shm</code> <code>tmpfs</code>, CPython <code>3.13.18</code>, 3 repeats (pass <code>--pin-cpus auto</code> on bare-metal hosts).</li>
+        <li><strong>Linux x86-64 (AMD EPYC):</strong> GitHub Actions <code>ubuntu-24.04</code> VM (<code>AMD EPYC 7763</code>, 2 vCPUs &mdash; 1 physical core &times; 2 SMT threads), <code>Linux 7.0.0-1017-azure</code>, <code>/dev/shm</code> <code>tmpfs</code>, CPython <code>3.13.18</code>, 3 repeats (pass <code>--pin-cpus auto</code> on bare-metal hosts).</li>
+        <li><strong>Linux x86-64 (Intel Xeon):</strong> Debian 12 cloud VM (<code>Intel Xeon Platinum 8481C</code>, 2 vCPUs &mdash; 2 physical cores &times; 1 thread/core), <code>Linux 6.12.105+</code>, <code>/dev/shm</code> <code>tmpfs</code>, CPython <code>3.11.2</code>, 3 repeats.</li>
         <li><strong>Build profile:</strong> Compiled Rust <code>release</code> wheels (<code>lto = "fat"</code>, <code>codegen-units = 1</code>) verified via <code>build_profile() == "release"</code>.</li>
       </ul>
     </div>

@@ -16,6 +16,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SITE_ROOT = Path(__file__).resolve().parent
 RESULTS_DIR = REPO_ROOT / "benchmarks" / "results"
 LINUX_RESULTS_DIR = RESULTS_DIR / "linux-x86_64"
+LINUX_XEON_RESULTS_DIR = RESULTS_DIR / "linux-x86_64-xeon"
 TORCH_DATA_PATH = SITE_ROOT / "data" / "torch_release_macos.json"
 
 PLATFORM_CONFIG: tuple[tuple[str, Path, dict[str, Any]], ...] = (
@@ -35,6 +36,15 @@ PLATFORM_CONFIG: tuple[tuple[str, Path, dict[str, Any]], ...] = (
             "label": "AMD EPYC 7763 · Linux x86-64",
             "short_label": "Linux x86-64 (EPYC 7763)",
             "cpu_detail": "2 vCPUs (1 physical core × 2 SMT threads) · /dev/shm tmpfs",
+        },
+    ),
+    (
+        "linux_x86_64_xeon",
+        LINUX_XEON_RESULTS_DIR,
+        {
+            "label": "Intel Xeon 8481C · Linux x86-64",
+            "short_label": "Linux x86-64 (Xeon 8481C)",
+            "cpu_detail": "2 vCPUs (2 physical cores × 1 thread/core) · /dev/shm tmpfs",
         },
     ),
 )
