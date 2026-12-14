@@ -180,6 +180,8 @@ def _producer(
             q.put(_next_item(template, workload))
         finished_ns = time.perf_counter_ns()
     timing_q.put((started_ns, finished_ns))
+    # Keep tensor senders alive until every receiver has detached its handles.
+    barrier.wait()
 
 
 def _consumer(
@@ -203,6 +205,8 @@ def _consumer(
         q.get()
     finished_ns = time.perf_counter_ns()
     timing_q.put((started_ns, finished_ns))
+    # Keep tensor senders alive until every receiver has detached its handles.
+    barrier.wait()
 
 
 def _roundtrip_echo(
@@ -220,6 +224,7 @@ def _roundtrip_echo(
     barrier.wait()
     for _ in range(total_count):
         response_q.put(request_q.get())
+    barrier.wait()
 
 
 def _close_queue(q: Any) -> None:
@@ -362,6 +367,8 @@ def _bench_roundtrip_latency(
             if idx >= warmup_count:
                 latencies_us.append(elapsed_us)
 
+        # Acknowledge receipt of the last reply outside the timed loop.
+        barrier.wait()
         worker.join()
         if worker.exitcode != 0:
             raise RuntimeError(f"roundtrip worker exited with {worker.exitcode}")
@@ -674,7 +681,7 @@ def main() -> None:
                 args.capacity if args.capacity is not None else _capacity_for_payload(payload_size)
             )
             for queue_name, tensor_mode, factory, default_slot in _queue_entries(
-                torch_queue_cls=torch_mp.Queue,
+                torch_queue_cls=torch_mp.get_context(args.start_method).Queue,
                 workload=workload,
                 topology=args.topology,
                 capacity=capacity,

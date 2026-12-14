@@ -68,14 +68,16 @@ def _torch_shared_worker(q_in: TorchQueue, q_out: TorchQueue) -> None:
     q_out.put(item.sum().item())
 
 
-def _torch_echo_worker(q_in: TorchQueue, q_out: TorchQueue) -> None:
+def _torch_echo_worker(q_in: TorchQueue, q_out: TorchQueue, received: Any) -> None:
     msg = q_in.get(timeout=10.0)
     q_out.put(msg)
+    assert received.wait(15.0), "parent did not receive tensor"
 
 
-def _torch_local_close_worker(q_in: TorchQueue, q_out: TorchQueue) -> None:
+def _torch_local_close_worker(q_in: TorchQueue, q_out: TorchQueue, received: Any) -> None:
     val = q_in.get(timeout=10.0)
     q_out.put(val + 1)
+    assert received.wait(15.0), "parent did not receive tensor"
 
 
 def _start_method_params() -> list[Any]:
@@ -227,7 +229,8 @@ def test_torch_queue_local_vs_global_close_and_join_thread(
     tq_sender = queue_factory(TorchQueue, capacity=4, slot_size=4096)
     ctx = mp.get_context("spawn")
     reply_q = queue_factory(TorchQueue, capacity=4, slot_size=4096)
-    proc = ctx.Process(target=_torch_local_close_worker, args=(tq_sender, reply_q))
+    received = ctx.Event()
+    proc = ctx.Process(target=_torch_local_close_worker, args=(tq_sender, reply_q, received))
     proc.start()
     try:
         tq_sender.put(torch.tensor(41))
@@ -244,6 +247,7 @@ def test_torch_queue_local_vs_global_close_and_join_thread(
             tq_sender.get_many(1)
 
         out = reply_q.get(timeout=10.0)
+        received.set()
         assert int(out.item()) == 42
         proc.join(10.0)
         assert proc.exitcode == 0
@@ -267,6 +271,7 @@ def test_torch_queue_local_vs_global_close_and_join_thread(
 @pytest.mark.skipif(not _HAS_TORCH, reason="PyTorch is not installed")
 @pytest.mark.parametrize("start_method", START_METHOD_PARAMS)
 def test_torch_queue_shared_mode_across_processes(
+    request: pytest.FixtureRequest,
     start_method: str,
     queue_factory: Any,
 ) -> None:
@@ -275,6 +280,12 @@ def test_torch_queue_shared_mode_across_processes(
     ctx = mp.get_context(start_method)
     q_in = queue_factory(TorchQueue, capacity=4, slot_size=4096, tensor_mode="shared")
     q_out = queue_factory(TorchQueue, capacity=4, slot_size=4096, tensor_mode="shared")
+
+    if start_method == "fork":
+        # The child cannot reuse the parent's parallel reduction thread pool.
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        request.addfinalizer(lambda: torch.set_num_threads(threads))
 
     # 2 MiB tensor over 4096 B slot_size proves shared-memory handle passing
     big = torch.arange(524_288, dtype=torch.float32)  # 2 MiB
@@ -297,11 +308,13 @@ def test_torch_queue_shared_mode_across_processes(
     q_echo = queue_factory(TorchQueue, capacity=4, slot_size=4096, tensor_mode="shared")
     base = torch.arange(24, dtype=torch.float32).reshape(4, 6)
     param = torch.nn.Parameter(torch.ones(3))
-    proc2 = ctx.Process(target=_torch_echo_worker, args=(q_in, q_echo))
+    received = ctx.Event()
+    proc2 = ctx.Process(target=_torch_echo_worker, args=(q_in, q_echo, received))
     proc2.start()
     try:
         q_in.put({"view": base.T, "param": param, "meta": ("ok", 1)})
         got = q_echo.get(timeout=10.0)
+        received.set()
         proc2.join(10.0)
         assert proc2.exitcode == 0
         assert torch.equal(got["view"], base.T)
@@ -427,12 +440,14 @@ def test_torch_queue_inline_and_auto_mode_cross_process(
     q_inline_out = queue_factory(
         TorchQueue, capacity=4, slot_size=4096, tensor_mode="inline"
     )
-    proc = ctx.Process(target=_torch_echo_worker, args=(q_inline_in, q_inline_out))
+    received = ctx.Event()
+    proc = ctx.Process(target=_torch_echo_worker, args=(q_inline_in, q_inline_out, received))
     proc.start()
     try:
         src = torch.arange(16, dtype=torch.bfloat16)
         q_inline_in.put(src)
         got = q_inline_out.get(timeout=10.0)
+        received.set()
         proc.join(10.0)
         assert proc.exitcode == 0
         assert got.is_shared() is False

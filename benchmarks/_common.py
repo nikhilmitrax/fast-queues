@@ -56,7 +56,7 @@ def detect_os_kernel() -> str:
     return f"{platform.system()} {platform.release()}"
 
 
-def load_torch_info() -> tuple[Any, str | None]:
+def load_torch_info(start_method: str = "spawn") -> tuple[Any, str | None]:
     """Return (torch.multiprocessing.Queue, torch.__version__) when PyTorch is installed."""
     try:
         with warnings.catch_warnings():
@@ -65,7 +65,7 @@ def load_torch_info() -> tuple[Any, str | None]:
             import torch.multiprocessing as torch_mp  # type: ignore
     except Exception:
         return None, None
-    return torch_mp.Queue, torch.__version__
+    return torch_mp.get_context(start_method).Queue, torch.__version__
 
 
 def parse_pin_cpus(spec: str | None) -> list[int] | None:

@@ -39,7 +39,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -85,7 +85,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -124,7 +124,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -164,7 +164,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -193,7 +193,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -223,7 +223,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -252,7 +252,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         put_records = json.loads(proc_put.stdout)
@@ -276,7 +276,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         get_records = json.loads(proc_get.stdout)
@@ -297,7 +297,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -331,7 +331,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
@@ -467,7 +467,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                     "--json-only",
                 ],
                 check=True,
-                capture_output=True,
+                stdout=subprocess.PIPE,
                 text=True,
             )
             records = json.loads(proc.stdout)
@@ -506,7 +506,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 "--json-only",
             ],
             check=True,
-            capture_output=True,
+            stdout=subprocess.PIPE,
             text=True,
         )
         records = json.loads(proc.stdout)
