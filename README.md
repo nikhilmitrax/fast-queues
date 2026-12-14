@@ -1,5 +1,7 @@
 # fast-queues
 
+[Usage guide](https://nikhilmitrax.github.io/fast-queues/) · [Interactive benchmarks](https://nikhilmitrax.github.io/fast-queues/benchmarks/)
+
 Shared-memory queues in Rust for sub-microsecond IPC between local Python processes on **Linux `x86_64`** and **macOS Apple Silicon**.
 
 Python's `multiprocessing` makes it straightforward to bypass the GIL with worker processes, right up until those processes have to talk to each other. Under the hood, `multiprocessing.Queue` spawns a background feeder thread per producer, pickles every message without out-of-band buffer framing, acquires POSIX locks, and pushes bytes through OS pipes. On small or frequent messages, that overhead adds tens of microseconds of latency and caps throughput long before your CPU or memory bus runs out of steam.

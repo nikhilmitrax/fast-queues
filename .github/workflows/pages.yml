@@ -6,6 +6,7 @@ on:
   pull_request:
     paths:
       - "site/**"
+      - "docs/usage.md"
       - "benchmarks/results/**"
       - "Cargo.toml"
       - ".github/workflows/pages.yml"
@@ -23,7 +24,8 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
-      - name: Build and verify companion website
+      - run: python -m pip install -r site/requirements.txt
+      - name: Build and verify documentation and benchmarks
         run: python site/build.py --out site/_dist --verify
       - name: Upload GitHub Pages artifact
         if: github.event_name != 'pull_request'

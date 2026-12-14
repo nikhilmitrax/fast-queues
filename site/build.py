@@ -6,11 +6,14 @@ import argparse
 from dataclasses import dataclass
 import html
 import json
+import re
 from pathlib import Path
 import shutil
 import sys
 import tomllib
 from typing import Any
+
+from markdown_it import MarkdownIt
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SITE_ROOT = Path(__file__).resolve().parent
@@ -91,6 +94,7 @@ SWEEP_MODE_LABELS: dict[str, str] = {
 }
 
 SITE_SECTIONS: tuple[dict[str, str], ...] = (
+    {"id": "guide", "label": "Usage Guide", "href": "{asset_prefix}"},
     {"id": "benchmarks", "label": "Benchmarks", "href": "{asset_prefix}benchmarks/"},
 )
 
@@ -440,7 +444,7 @@ def _render_nav_links(active_id: str, asset_prefix: str) -> str:
 
 def render_page(
     *,
-    template_name: str,
+    main_content: str,
     active_id: str,
     asset_prefix: str,
     page_title: str,
@@ -450,8 +454,6 @@ def render_page(
     body_scripts: str = "",
 ) -> str:
     base_tmpl = (SITE_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-    page_tmpl = (SITE_ROOT / "templates" / template_name).read_text(encoding="utf-8")
-    main_content = page_tmpl.replace("{version}", html.escape(version))
     nav_links = _render_nav_links(active_id, asset_prefix)
     return base_tmpl.format(
         page_title=html.escape(page_title),
@@ -465,42 +467,28 @@ def render_page(
     )
 
 
-def render_root_redirect(version: str) -> str:
-    extra_head = (
-        '  <meta http-equiv="refresh" content="0; url=./benchmarks/">\n'
-        '  <link rel="canonical" href="./benchmarks/">'
-    )
-    body_scripts = (
-        "  <script>\n"
-        '    window.location.replace("./benchmarks/" + window.location.search + window.location.hash);\n'
-        "  </script>"
-    )
-    base_tmpl = (SITE_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
-    main_content = (
-        '<div class="hero">\n'
-        f'  <p class="eyebrow">fast-queues &middot; v{html.escape(version)}</p>\n'
-        "  <h1>Companion Documentation &amp; Benchmarks</h1>\n"
-        '  <p class="subtitle">\n'
-        '    Redirecting to the <a href="./benchmarks/">Benchmarks</a> report.\n'
-        "  </p>\n"
-        '  <div class="card">\n'
-        "    <h3>Available Sections</h3>\n"
-        '    <p class="card-subtitle">Select a destination if your browser does not redirect automatically:</p>\n'
-        '    <div class="jump-strip">\n'
-        '      <a class="jump-link" href="./benchmarks/"><span class="mono">&sect;</span> Benchmarks &amp; Telemetry</a>\n'
-        "    </div>\n"
-        "  </div>\n"
-        "</div>"
-    )
-    return base_tmpl.format(
-        page_title=f"fast-queues v{html.escape(version)}",
-        page_description="Shared-memory Rust IPC queues for local Python processes — benchmarks and architecture telemetry.",
+def render_guide(version: str) -> str:
+    source = (REPO_ROOT / "docs" / "usage.md").read_text(encoding="utf-8")
+    md = MarkdownIt("commonmark", {"html": False}).enable("table")
+    tokens = md.parse(source)
+    links = []
+    for i, token in enumerate(tokens):
+        if token.type == "heading_open" and token.tag in ("h2", "h3"):
+            label = tokens[i + 1].content.replace("`", "")
+            slug = re.sub(r"[^a-z0-9_]+", "-", label.lower()).strip("-")
+            token.attrSet("id", slug)
+            if token.tag == "h2":
+                links.append(f'<li><a href="#{slug}">{html.escape(label)}</a></li>')
+    guide = md.renderer.render(tokens, md.options, {})
+    toc = '<nav aria-label="On this page"><ol>' + "".join(links) + "</ol></nav>"
+    guide = guide.replace("<h2 ", toc + "<h2 ", 1)
+    return render_page(
+        main_content=f'<article class="guide">{guide}</article>',
+        active_id="guide",
         asset_prefix="./",
-        version=html.escape(version),
-        extra_head=extra_head,
-        nav_links=_render_nav_links("benchmarks", "./"),
-        main_content=main_content,
-        body_scripts=body_scripts,
+        page_title=f"Usage Guide — fast-queues v{version}",
+        page_description="Choose and use shared-memory queues for Python processes.",
+        version=version,
     )
 
 
@@ -530,7 +518,9 @@ def build_site(out_dir: Path, *, verify: bool = False) -> None:
     )
 
     benchmarks_html = render_page(
-        template_name="benchmarks.html",
+        main_content=(SITE_ROOT / "templates" / "benchmarks.html")
+        .read_text(encoding="utf-8")
+        .replace("{version}", html.escape(version)),
         active_id="benchmarks",
         asset_prefix="../",
         page_title=f"Benchmarks — fast-queues v{version}",
@@ -542,7 +532,7 @@ def build_site(out_dir: Path, *, verify: bool = False) -> None:
         ),
     )
     (benchmarks_out / "index.html").write_text(benchmarks_html, encoding="utf-8")
-    (out_dir / "index.html").write_text(render_root_redirect(version), encoding="utf-8")
+    (out_dir / "index.html").write_text(render_guide(version), encoding="utf-8")
 
     print(
         f"Built site v{version} into {out_dir} "

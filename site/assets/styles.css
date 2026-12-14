@@ -1089,3 +1089,25 @@ pre code {
     padding: 1.05rem 1rem;
   }
 }
+
+.guide {
+  max-width: 56rem;
+  margin: 3rem auto;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.guide :is(h2, h3) {
+  margin: 2em 0 0.6em;
+  scroll-margin-top: 7rem;
+}
+.guide nav {
+  padding: 1rem;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+.guide nav li { margin-block: 0.3em; }
+.guide table { display: block; overflow-x: auto; }
+.guide :is(th, td) { white-space: normal; min-width: 9rem; }
+.guide td:first-child { min-width: 18rem; }
+.guide :is(p, li, td) code { white-space: normal; }
