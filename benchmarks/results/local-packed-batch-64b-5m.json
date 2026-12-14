@@ -2,7 +2,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 131894365.87936606,
@@ -11,7 +11,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.Queue",
+    "queue": "fast_queues.Queue",
     "seconds": 0.03790912497788668,
     "slot_size": 64,
     "start_method": "spawn"
@@ -19,7 +19,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 143102973.75241578,
@@ -28,7 +28,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.SpscQueue",
+    "queue": "fast_queues.SpscQueue",
     "seconds": 0.03493987489491701,
     "slot_size": 64,
     "start_method": "spawn"
@@ -36,7 +36,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 180899429.54625797,
@@ -45,7 +45,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.FixedSpscQueue",
+    "queue": "fast_queues.FixedSpscQueue",
     "seconds": 0.02763966703787446,
     "slot_size": 64,
     "start_method": "spawn"
@@ -53,7 +53,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 155084240.88455555,
@@ -62,7 +62,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.Queue",
+    "queue": "fast_queues.Queue",
     "seconds": 0.032240542117506266,
     "slot_size": 64,
     "start_method": "spawn"
@@ -70,7 +70,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 152529123.87342802,
@@ -79,7 +79,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.SpscQueue",
+    "queue": "fast_queues.SpscQueue",
     "seconds": 0.03278062492609024,
     "slot_size": 64,
     "start_method": "spawn"
@@ -87,7 +87,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 187044373.46468934,
@@ -96,7 +96,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.FixedSpscQueue",
+    "queue": "fast_queues.FixedSpscQueue",
     "seconds": 0.026731624733656645,
     "slot_size": 64,
     "start_method": "spawn"
@@ -104,7 +104,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 154304914.12045214,
@@ -113,7 +113,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.Queue",
+    "queue": "fast_queues.Queue",
     "seconds": 0.03240337502211332,
     "slot_size": 64,
     "start_method": "spawn"
@@ -121,7 +121,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 140564764.79051718,
@@ -130,7 +130,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.SpscQueue",
+    "queue": "fast_queues.SpscQueue",
     "seconds": 0.03557079192250967,
     "slot_size": 64,
     "start_method": "spawn"
@@ -138,7 +138,7 @@
   {
     "batch_size": 64,
     "capacity": 4096,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "machine": "arm64",
     "messages": 5000000,
     "messages_per_second": 154017349.42091402,
@@ -147,7 +147,7 @@
     "payload_size": 64,
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.FixedSpscQueue",
+    "queue": "fast_queues.FixedSpscQueue",
     "seconds": 0.03246387513354421,
     "slot_size": 64,
     "start_method": "spawn"

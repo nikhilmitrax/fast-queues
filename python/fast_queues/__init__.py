@@ -1,4 +1,4 @@
-"""Rust-backed multiprocessing primitives for low-latency local IPC."""
+"""Rust-backed shared-memory queues for low-latency local IPC."""
 
 from ._object_queue import ObjectQueue
 from ._rust import (

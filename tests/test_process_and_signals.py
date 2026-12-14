@@ -19,7 +19,7 @@ import zlib
 
 import pytest
 
-from fast_multiprocessing import (
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
@@ -1317,7 +1317,7 @@ def test_put_then_close_never_reports_closed_before_last_message(
     cls: type[Any],
     method: str,
 ) -> None:
-    trials = int(os.environ.get("FMP_CLOSE_RACE_TRIALS", "3000"))
+    trials = int(os.environ.get("FQ_CLOSE_RACE_TRIALS", "3000"))
     payload = b"x" * 8
 
     def receive(q: Any) -> bytes:
@@ -1747,9 +1747,9 @@ def test_from_descriptor_rejects_truncated_and_extra_args(
     with pytest.raises(TypeError):
         cls._from_descriptor()
     with pytest.raises(TypeError):
-        cls._from_descriptor("/fmp_missing")
+        cls._from_descriptor("/fq_missing")
     with pytest.raises(TypeError):
-        cls._from_descriptor("/fmp_missing", 4)
+        cls._from_descriptor("/fq_missing", 4)
 
     for prefix_len in range(3):
         with pytest.raises(TypeError):
@@ -1826,11 +1826,11 @@ def test_from_descriptor_rejects_nonexistent_and_unlinked_shared_memory(
     cls: type[Any],
 ) -> None:
     with pytest.raises((RuntimeError, OSError), match="shm_open open failed"):
-        cls._from_descriptor("/fmp_nonexistent_999999_segment", 4, 16)
+        cls._from_descriptor("/fq_nonexistent_999999_segment", 4, 16)
     with pytest.raises((RuntimeError, OSError, ValueError)):
         cls._from_descriptor("", 4, 16)
     with pytest.raises((RuntimeError, ValueError), match="nul byte"):
-        cls._from_descriptor("/fmp_bad\x00name", 4, 16)
+        cls._from_descriptor("/fq_bad\x00name", 4, 16)
 
     q = _make_native_queue(cls, 4, 16)
     rebuild, args = q.__reduce__()

@@ -1,16 +1,16 @@
 [package]
-name = "fast-multiprocessing"
+name = "fast-queues"
 version = "0.1.0"
 edition = "2021"
-description = "Rust-backed multiprocessing primitives for low-latency local IPC"
+description = "Rust-backed shared-memory queues for low-latency local IPC"
 license = "MIT"
 readme = "README.md"
 publish = false
 include = [
     "src/**/*.rs",
-    "python/fast_multiprocessing/*.py",
-    "python/fast_multiprocessing/*.pyi",
-    "python/fast_multiprocessing/py.typed",
+    "python/fast_queues/*.py",
+    "python/fast_queues/*.pyi",
+    "python/fast_queues/py.typed",
     "/Cargo.toml",
     "/Cargo.lock",
     "/pyproject.toml",
@@ -19,7 +19,7 @@ include = [
 ]
 
 [lib]
-name = "fast_multiprocessing"
+name = "fast_queues"
 crate-type = ["cdylib"]
 
 [dependencies]

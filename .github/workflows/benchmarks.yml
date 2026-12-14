@@ -39,7 +39,7 @@ jobs:
           rm -rf dist
       - name: Verify release build and log runner hardware
         run: |
-          python -c "from fast_multiprocessing import build_profile; assert build_profile() == 'release'"
+          python -c "from fast_queues import build_profile; assert build_profile() == 'release'"
           uname -a
           lscpu || true
           df -h /dev/shm || true

@@ -24,8 +24,8 @@ from urllib.request import urlopen
 
 import pytest
 
-import fast_multiprocessing as fm
-from fast_multiprocessing import (
+import fast_queues as fq
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
@@ -47,8 +47,8 @@ ROOT = Path(__file__).resolve().parents[1]
 README_TEXT = (ROOT / "README.md").read_text(encoding="utf-8")
 USAGE_TEXT = (ROOT / "docs" / "usage.md").read_text(encoding="utf-8")
 VERSION = tomllib.loads((ROOT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
-PREFIX = f"fast_multiprocessing-{VERSION}"
-CHECK_CANDIDATE = os.environ.get("FMP_CHECK_RELEASE_CANDIDATE") == "1"
+PREFIX = f"fast_queues-{VERSION}"
+CHECK_CANDIDATE = os.environ.get("FQ_CHECK_RELEASE_CANDIDATE") == "1"
 
 LEGACY_METHODS = (
     "put_from",
@@ -92,7 +92,7 @@ import array
 import pickle
 from queue import Empty, Full
 
-from fast_multiprocessing import (
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
@@ -319,7 +319,7 @@ def _signature_shape(
 
 def _stub_queue_methods() -> dict[str, dict[str, ast.FunctionDef]]:
     """Parse `_rust.pyi` class methods keyed by class and method name."""
-    stub_path = Path(fm.__file__).resolve().parent / "_rust.pyi"
+    stub_path = Path(fq.__file__).resolve().parent / "_rust.pyi"
     tree = ast.parse(stub_path.read_text(encoding="utf-8"))
     methods: dict[str, dict[str, ast.FunctionDef]] = {}
     for node in tree.body:
@@ -336,7 +336,7 @@ def _stub_queue_methods() -> dict[str, dict[str, ast.FunctionDef]]:
 
 
 def test_public_exports_and_version() -> None:
-    assert set(fm.__all__) == {
+    assert set(fq.__all__) == {
         "FixedQueue",
         "FixedSpscQueue",
         "ObjectQueue",
@@ -425,10 +425,10 @@ def test_type_stub_and_release_checker_dual_platform_validation() -> None:
 
     # Validate Linux x86_64 manylinux and macOS arm64 wheel naming + ELF64 EM_X86_64 checks.
     assert release_checker.LINUX_WHEEL_RE.match(
-        f"fast_multiprocessing-{__version__}-cp313-cp313-manylinux_2_28_x86_64.whl"
+        f"fast_queues-{__version__}-cp313-cp313-manylinux_2_28_x86_64.whl"
     )
     assert release_checker.MACOS_WHEEL_RE.match(
-        f"fast_multiprocessing-{__version__}-cp313-cp313-macosx_11_0_arm64.whl"
+        f"fast_queues-{__version__}-cp313-cp313-macosx_11_0_arm64.whl"
     )
     elf_x86_64 = bytearray(64)
     elf_x86_64[0:6] = b"\x7fELF\x02\x01"
@@ -512,16 +512,16 @@ def test_object_queue_documents_send_and_receive_copies() -> None:
 
 
 @pytest.mark.skipif(
-    os.environ.get("FMP_CHECK_PUBLIC_INDEX") != "1",
+    os.environ.get("FQ_CHECK_PUBLIC_INDEX") != "1",
     reason="opt-in release check requires public PyPI access",
 )
 def test_documented_public_install_has_a_downloadable_release_wheel() -> None:
     install = _section(README_TEXT, "Install")
-    if not re.search(r"^\s*(?:python[\d.]* -m )?pip[\d.]* install fast-multiprocessing\s*$", install, re.M):
+    if not re.search(r"^\s*(?:python[\d.]* -m )?pip[\d.]* install fast-queues\s*$", install, re.M):
         pytest.skip("the installation guide does not direct users to plain pip install")
     if re.search(r"(?:--index-url|PIP_INDEX_URL)", install):
         pytest.skip("installation guide configures an explicit package index")
-    url = f"https://pypi.org/pypi/fast-multiprocessing/{VERSION}/json"
+    url = f"https://pypi.org/pypi/fast-queues/{VERSION}/json"
     try:
         with urlopen(url, timeout=10) as response:
             files = json.load(response)["urls"]
@@ -625,7 +625,7 @@ def test_matrix_writes_results_in_fresh_sdist_layout(tmp_path: Path) -> None:
 
 def test_stubtest_matches_compiled_extension() -> None:
     proc = subprocess.run(
-        [sys.executable, "-m", "mypy.stubtest", "fast_multiprocessing._rust"],
+        [sys.executable, "-m", "mypy.stubtest", "fast_queues._rust"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -733,13 +733,13 @@ def test_docs_python_code_blocks_execute_and_match_api(tmp_path: Path) -> None:
 
 def test_package_metadata_has_zero_runtime_dependencies() -> None:
     project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
-    assert project["name"] == "fast-multiprocessing"
+    assert project["name"] == "fast-queues"
     assert project["requires-python"] == ">=3.11,<3.15"
     assert "version" in project.get("dynamic", [])
     assert project.get("dependencies", []) == []
 
     try:
-        dist = importlib.metadata.distribution("fast-multiprocessing")
+        dist = importlib.metadata.distribution("fast-queues")
     except importlib.metadata.PackageNotFoundError:
         dist = None
 
@@ -747,5 +747,5 @@ def test_package_metadata_has_zero_runtime_dependencies() -> None:
         requires_dist = dist.metadata.get_all("Requires-Dist") or []
         assert requires_dist == []
         assert not dist.requires
-        assert dist.metadata["Name"] == "fast-multiprocessing"
+        assert dist.metadata["Name"] == "fast-queues"
         assert dist.version == __version__

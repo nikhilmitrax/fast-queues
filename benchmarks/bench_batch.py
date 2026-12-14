@@ -28,8 +28,8 @@ from benchmarks._common import (  # noqa: E402
     run_timed_workers,
     validate_topology_counts,
 )
-from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue  # noqa: E402
-from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
+from fast_queues import FixedQueue, FixedSpscQueue, Queue, SpscQueue  # noqa: E402
+from fast_queues import build_profile as fast_build_profile  # noqa: E402
 
 ALL_MODES = (
     "single",
@@ -69,7 +69,7 @@ class BatchBenchResult:
     platform: str
     machine: str
     start_method: str
-    fast_multiprocessing_build_profile: str
+    fast_queues_build_profile: str
 
 
 def _single_producer(
@@ -293,7 +293,7 @@ def _batch_into_lengths_consumer(
 def _queue_factories_for_selection(queue_selection: str, topology: str):
     all_factories = [
         (
-            "fast_multiprocessing.Queue",
+            "fast_queues.Queue",
             lambda capacity, slot_size, payload_size, producer_claim_limit: Queue(
                 capacity=capacity,
                 slot_size=slot_size,
@@ -302,7 +302,7 @@ def _queue_factories_for_selection(queue_selection: str, topology: str):
             True,
         ),
         (
-            "fast_multiprocessing.SpscQueue",
+            "fast_queues.SpscQueue",
             lambda capacity, slot_size, payload_size, producer_claim_limit: SpscQueue(
                 capacity=capacity,
                 slot_size=slot_size,
@@ -310,7 +310,7 @@ def _queue_factories_for_selection(queue_selection: str, topology: str):
             False,
         ),
         (
-            "fast_multiprocessing.FixedQueue",
+            "fast_queues.FixedQueue",
             lambda capacity, slot_size, payload_size, producer_claim_limit: FixedQueue(
                 capacity=capacity,
                 record_size=payload_size,
@@ -319,7 +319,7 @@ def _queue_factories_for_selection(queue_selection: str, topology: str):
             True,
         ),
         (
-            "fast_multiprocessing.FixedSpscQueue",
+            "fast_queues.FixedSpscQueue",
             lambda capacity, slot_size, payload_size, producer_claim_limit: FixedSpscQueue(
                 capacity=capacity,
                 record_size=payload_size,
@@ -344,8 +344,8 @@ def _queue_factories_for_selection(queue_selection: str, topology: str):
             for factory in all_factories
             if factory[0]
             in {
-                "fast_multiprocessing.Queue",
-                "fast_multiprocessing.FixedQueue",
+                "fast_queues.Queue",
+                "fast_queues.FixedQueue",
             }
         ]
     try:
@@ -697,7 +697,7 @@ def _bench_mode(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method="spawn",
-        fast_multiprocessing_build_profile=fast_build_profile(),
+        fast_queues_build_profile=fast_build_profile(),
     )
 
 

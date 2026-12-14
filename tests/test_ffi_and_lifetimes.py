@@ -20,7 +20,7 @@ import weakref
 
 import pytest
 
-from fast_multiprocessing import (
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,

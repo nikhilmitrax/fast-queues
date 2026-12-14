@@ -2,7 +2,7 @@
 
 ## 0.1.0
 
-Alpha release of `fast-multiprocessing` for Linux `x86_64` and macOS Apple
+Alpha release of `fast-queues` for Linux `x86_64` and macOS Apple
 Silicon (`arm64`).
 
 ### Interface & Features

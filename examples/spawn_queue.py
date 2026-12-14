@@ -1,6 +1,6 @@
 import multiprocessing as mp
 
-from fast_multiprocessing import Queue
+from fast_queues import Queue
 
 
 def produce(queue: Queue, count: int) -> None:

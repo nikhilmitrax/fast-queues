@@ -516,7 +516,7 @@ fn create_unique_shm_fd() -> Result<(CString, i32), String> {
 #[cfg(any(miri, loom))]
 fn unique_name() -> Result<CString, String> {
     let counter = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
-    CString::new(format!("/fmp_sim_{counter:08x}"))
+    CString::new(format!("/fq_sim_{counter:08x}"))
         .map_err(|_| "generated shared memory name contains nul byte".to_string())
 }
 
@@ -529,7 +529,7 @@ fn unique_name() -> Result<CString, String> {
         .as_nanos();
     let counter = NAME_COUNTER.fetch_add(1, Ordering::Relaxed);
     CString::new(format!(
-        "/fmp_{pid:x}_{:08x}_{:04x}",
+        "/fq_{pid:x}_{:08x}_{:04x}",
         (nanos & 0xffff_ffff) as u32,
         (counter & 0xffff) as u16
     ))

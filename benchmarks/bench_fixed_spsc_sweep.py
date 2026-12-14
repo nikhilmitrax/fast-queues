@@ -12,7 +12,7 @@ if _REPO_ROOT not in sys.path:
 
 from benchmarks._common import parse_pin_cpus, resolve_duration_and_messages  # noqa: E402
 from benchmarks.bench_batch import _bench_mode  # noqa: E402
-from fast_multiprocessing import FixedSpscQueue  # noqa: E402
+from fast_queues import FixedSpscQueue  # noqa: E402
 
 SWEEP_MODES = (
     "packed",
@@ -90,7 +90,7 @@ def main() -> None:
     records = [
         asdict(
             _bench_mode(
-                "fast_multiprocessing.FixedSpscQueue",
+                "fast_queues.FixedSpscQueue",
                 lambda capacity, slot_size, payload_size, producer_claim_limit: FixedSpscQueue(
                     capacity=capacity,
                     record_size=payload_size,

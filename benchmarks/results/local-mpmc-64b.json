@@ -2,7 +2,7 @@
   {
     "capacity": 1024,
     "consumers": 4,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "latency_p50_us": 45.5415,
     "latency_p99_us": 86.167,
     "machine": "arm64",
@@ -13,7 +13,7 @@
     "platform": "macOS-26.5-arm64-arm-64bit-Mach-O",
     "producers": 4,
     "python_version": "3.14.4",
-    "queue": "fast_multiprocessing.Queue",
+    "queue": "fast_queues.Queue",
     "roundtrip_p50_us": 0.291,
     "roundtrip_p99_us": 3.417,
     "seconds": 0.012936958111822605,
@@ -26,7 +26,7 @@
   {
     "capacity": 1024,
     "consumers": 4,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "latency_p50_us": 8846.104,
     "latency_p99_us": 11450.333,
     "machine": "arm64",
@@ -50,7 +50,7 @@
   {
     "capacity": 1024,
     "consumers": 4,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "latency_p50_us": 818.1665,
     "latency_p99_us": 1505.584,
     "machine": "arm64",
@@ -74,7 +74,7 @@
   {
     "capacity": 1024,
     "consumers": 4,
-    "fast_multiprocessing_build_profile": "release",
+    "fast_queues_build_profile": "release",
     "latency_p50_us": 9173.875,
     "latency_p99_us": 12100.875,
     "machine": "arm64",

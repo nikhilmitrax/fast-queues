@@ -30,13 +30,13 @@ from benchmarks._common import (  # noqa: E402
     run_timed_workers,
     validate_topology_counts,
 )
-from fast_multiprocessing import FixedQueue as FastFixedQueue  # noqa: E402
-from fast_multiprocessing import FixedSpscQueue as FastFixedSpscQueue  # noqa: E402
-from fast_multiprocessing import ObjectQueue as FastObjectQueue  # noqa: E402
-from fast_multiprocessing import Queue as FastQueue  # noqa: E402
-from fast_multiprocessing import SpscQueue as FastSpscQueue  # noqa: E402
-from fast_multiprocessing import TorchQueue as FastTorchQueue  # noqa: E402
-from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
+from fast_queues import FixedQueue as FastFixedQueue  # noqa: E402
+from fast_queues import FixedSpscQueue as FastFixedSpscQueue  # noqa: E402
+from fast_queues import ObjectQueue as FastObjectQueue  # noqa: E402
+from fast_queues import Queue as FastQueue  # noqa: E402
+from fast_queues import SpscQueue as FastSpscQueue  # noqa: E402
+from fast_queues import TorchQueue as FastTorchQueue  # noqa: E402
+from fast_queues import build_profile as fast_build_profile  # noqa: E402
 
 
 def _load_torch_info():
@@ -86,7 +86,7 @@ class BenchResult:
     platform: str
     machine: str
     start_method: str
-    fast_multiprocessing_build_profile: str
+    fast_queues_build_profile: str
     torch_available: bool
     torch_version: str | None
 
@@ -473,7 +473,7 @@ def _bench_queue(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method=start_method,
-        fast_multiprocessing_build_profile=fast_build_profile(),
+        fast_queues_build_profile=fast_build_profile(),
         torch_available=torch_queue is not None,
         torch_version=torch_version,
     )
@@ -496,11 +496,11 @@ def _queue_factories(
         factories.extend(
             [
                 (
-                    "fast_multiprocessing.Queue",
+                    "fast_queues.Queue",
                     lambda: FastQueue(capacity=capacity, slot_size=slot_size),
                 ),
                 (
-                    "fast_multiprocessing.FixedQueue",
+                    "fast_queues.FixedQueue",
                     lambda: FastFixedQueue(capacity=capacity, record_size=payload_size),
                 ),
             ]
@@ -508,27 +508,27 @@ def _queue_factories(
         if topology == "spsc":
             factories.append(
                 (
-                    "fast_multiprocessing.SpscQueue",
+                    "fast_queues.SpscQueue",
                     lambda: FastSpscQueue(capacity=capacity, slot_size=slot_size),
                 )
             )
             factories.append(
                 (
-                    "fast_multiprocessing.FixedSpscQueue",
+                    "fast_queues.FixedSpscQueue",
                     lambda: FastFixedSpscQueue(capacity=capacity, record_size=payload_size),
                 )
             )
         if include_object_queue:
             factories.append(
                 (
-                    "fast_multiprocessing.ObjectQueue",
+                    "fast_queues.ObjectQueue",
                     lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=False),
                 )
             )
             if topology == "spsc":
                 factories.append(
                     (
-                        "fast_multiprocessing.ObjectQueue (spsc=True)",
+                        "fast_queues.ObjectQueue (spsc=True)",
                         lambda: FastObjectQueue(
                             capacity=capacity, slot_size=object_slot, spsc=True
                         ),
@@ -537,14 +537,14 @@ def _queue_factories(
     elif payload_kind in {"dict", "oob"}:
         factories.append(
             (
-                "fast_multiprocessing.ObjectQueue",
+                "fast_queues.ObjectQueue",
                 lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=False),
             )
         )
         if topology == "spsc":
             factories.append(
                 (
-                    "fast_multiprocessing.ObjectQueue (spsc=True)",
+                    "fast_queues.ObjectQueue (spsc=True)",
                     lambda: FastObjectQueue(capacity=capacity, slot_size=object_slot, spsc=True),
                 )
             )
@@ -553,7 +553,7 @@ def _queue_factories(
         shared_slot = max(slot_size, 2048)
         factories.append(
             (
-                "fast_multiprocessing.TorchQueue (shared)",
+                "fast_queues.TorchQueue (shared)",
                 lambda: FastTorchQueue(
                     capacity=capacity, slot_size=shared_slot, spsc=False, tensor_mode="shared"
                 ),
@@ -562,7 +562,7 @@ def _queue_factories(
         if topology == "spsc":
             factories.append(
                 (
-                    "fast_multiprocessing.TorchQueue (shared, spsc=True)",
+                    "fast_queues.TorchQueue (shared, spsc=True)",
                     lambda: FastTorchQueue(
                         capacity=capacity, slot_size=shared_slot, spsc=True, tensor_mode="shared"
                     ),
@@ -572,7 +572,7 @@ def _queue_factories(
             factories.extend(
                 [
                     (
-                        "fast_multiprocessing.TorchQueue (inline)",
+                        "fast_queues.TorchQueue (inline)",
                         lambda: FastTorchQueue(
                             capacity=capacity,
                             slot_size=object_slot,
@@ -581,7 +581,7 @@ def _queue_factories(
                         ),
                     ),
                     (
-                        "fast_multiprocessing.TorchQueue (auto)",
+                        "fast_queues.TorchQueue (auto)",
                         lambda: FastTorchQueue(
                             capacity=capacity,
                             slot_size=object_slot,
@@ -595,7 +595,7 @@ def _queue_factories(
                 factories.extend(
                     [
                         (
-                            "fast_multiprocessing.TorchQueue (inline, spsc=True)",
+                            "fast_queues.TorchQueue (inline, spsc=True)",
                             lambda: FastTorchQueue(
                                 capacity=capacity,
                                 slot_size=object_slot,
@@ -604,7 +604,7 @@ def _queue_factories(
                             ),
                         ),
                         (
-                            "fast_multiprocessing.TorchQueue (auto, spsc=True)",
+                            "fast_queues.TorchQueue (auto, spsc=True)",
                             lambda: FastTorchQueue(
                                 capacity=capacity,
                                 slot_size=object_slot,

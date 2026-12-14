@@ -1,4 +1,4 @@
-from fast_multiprocessing import FixedSpscQueue
+from fast_queues import FixedSpscQueue
 
 
 def main() -> None:

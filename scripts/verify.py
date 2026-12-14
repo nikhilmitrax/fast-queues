@@ -1,4 +1,4 @@
-"""Local and CI multi-tier verification runner for fast-multiprocessing."""
+"""Local and CI multi-tier verification runner for fast-queues."""
 
 from __future__ import annotations
 
@@ -82,7 +82,7 @@ def _packaging_step(python_exe: str, base_env: dict[str, str], *, keep_dist: boo
                 if rc != 0:
                     return rc
 
-        dist_dir = Path(tempfile.mkdtemp(prefix="fmp-verify-dist-"))
+        dist_dir = Path(tempfile.mkdtemp(prefix="fq-verify-dist-"))
         try:
             version = resolve_version(ROOT)
             commands = [
@@ -185,7 +185,7 @@ def build_steps(
             ),
             _cmd_step(
                 "Type stub parity (mypy.stubtest)",
-                [python_exe, "-m", "mypy.stubtest", "fast_multiprocessing._rust"],
+                [python_exe, "-m", "mypy.stubtest", "fast_queues._rust"],
                 base_env=base_env,
             ),
             _cmd_step(
@@ -253,7 +253,7 @@ def build_steps(
         ),
         _cmd_step(
             "Type stub parity (mypy.stubtest)",
-            [python_exe, "-m", "mypy.stubtest", "fast_multiprocessing._rust"],
+            [python_exe, "-m", "mypy.stubtest", "fast_queues._rust"],
             base_env=base_env,
         ),
         _cmd_step(

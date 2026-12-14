@@ -16,14 +16,14 @@ from unittest.mock import patch
 
 import pytest
 
-from fast_multiprocessing import (
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
     Queue,
     SpscQueue,
 )
-from fast_multiprocessing._object_queue import _OOB_FRAME_TAG, _dump_parts, _loads_from_buffer, _pack_frame
+from fast_queues._object_queue import _OOB_FRAME_TAG, _dump_parts, _loads_from_buffer, _pack_frame
 
 INLINE_BOUNDARY = 65_536
 DETACHED_BOUNDARY = 65_537

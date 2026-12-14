@@ -31,8 +31,8 @@ from benchmarks._common import (  # noqa: E402
     run_timed_workers,
     validate_topology_counts,
 )
-from fast_multiprocessing import TorchQueue as FastTorchQueue  # noqa: E402
-from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
+from fast_queues import TorchQueue as FastTorchQueue  # noqa: E402
+from fast_queues import build_profile as fast_build_profile  # noqa: E402
 
 
 @dataclass
@@ -70,7 +70,7 @@ class TorchBenchResult:
     platform: str
     machine: str
     start_method: str
-    fast_multiprocessing_build_profile: str
+    fast_queues_build_profile: str
     torch_version: str
 
 
@@ -547,7 +547,7 @@ def _bench_entry(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method=start_method,
-        fast_multiprocessing_build_profile=fast_build_profile(),
+        fast_queues_build_profile=fast_build_profile(),
         torch_version=torch_version,
     )
 
@@ -568,7 +568,7 @@ def _queue_entries(
     if workload == "shared":
         entries.append(
             (
-                "fast_multiprocessing.TorchQueue (shared)",
+                "fast_queues.TorchQueue (shared)",
                 "shared",
                 lambda c=capacity, s=shared_slot: FastTorchQueue(
                     capacity=c, slot_size=s, spsc=False, tensor_mode="shared"
@@ -579,7 +579,7 @@ def _queue_entries(
         if topology == "spsc":
             entries.append(
                 (
-                    "fast_multiprocessing.TorchQueue (shared, spsc=True)",
+                    "fast_queues.TorchQueue (shared, spsc=True)",
                     "shared",
                     lambda c=capacity, s=shared_slot: FastTorchQueue(
                         capacity=c, slot_size=s, spsc=True, tensor_mode="shared"
@@ -592,7 +592,7 @@ def _queue_entries(
             slot = shared_slot if mode == "shared" else inline_slot
             entries.append(
                 (
-                    f"fast_multiprocessing.TorchQueue ({mode})",
+                    f"fast_queues.TorchQueue ({mode})",
                     mode,
                     lambda c=capacity, s=slot, m=mode: FastTorchQueue(
                         capacity=c, slot_size=s, spsc=False, tensor_mode=m  # type: ignore[arg-type]
@@ -603,7 +603,7 @@ def _queue_entries(
             if topology == "spsc":
                 entries.append(
                     (
-                        f"fast_multiprocessing.TorchQueue ({mode}, spsc=True)",
+                        f"fast_queues.TorchQueue ({mode}, spsc=True)",
                         mode,
                         lambda c=capacity, s=slot, m=mode: FastTorchQueue(
                             capacity=c, slot_size=s, spsc=True, tensor_mode=m  # type: ignore[arg-type]

@@ -46,11 +46,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
         queue_names = {r["queue"] for r in records}
         self.assertTrue(
             {
-                "fast_multiprocessing.Queue",
-                "fast_multiprocessing.SpscQueue",
-                "fast_multiprocessing.FixedQueue",
-                "fast_multiprocessing.FixedSpscQueue",
-                "fast_multiprocessing.ObjectQueue",
+                "fast_queues.Queue",
+                "fast_queues.SpscQueue",
+                "fast_queues.FixedQueue",
+                "fast_queues.FixedSpscQueue",
+                "fast_queues.ObjectQueue",
             }
             <= queue_names
         )
@@ -92,14 +92,14 @@ class BenchmarkHarnessTests(unittest.TestCase):
         queue_names = {r["queue"] for r in records}
         self.assertTrue(
             {
-                "fast_multiprocessing.ObjectQueue",
-                "fast_multiprocessing.ObjectQueue (spsc=True)",
+                "fast_queues.ObjectQueue",
+                "fast_queues.ObjectQueue (spsc=True)",
                 "multiprocessing.Queue",
                 "multiprocessing.SimpleQueue",
             }
             <= queue_names
         )
-        self.assertNotIn("fast_multiprocessing.Queue", queue_names)
+        self.assertNotIn("fast_queues.Queue", queue_names)
         for r in records:
             self.assertEqual(r["payload_kind"], "dict")
             self.assertGreater(r["messages_per_second"], 0.0)
@@ -131,8 +131,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
         queue_names = {r["queue"] for r in records}
         self.assertTrue(
             {
-                "fast_multiprocessing.ObjectQueue",
-                "fast_multiprocessing.ObjectQueue (spsc=True)",
+                "fast_queues.ObjectQueue",
+                "fast_queues.ObjectQueue (spsc=True)",
                 "multiprocessing.Queue",
                 "multiprocessing.SimpleQueue",
             }
@@ -310,9 +310,9 @@ class BenchmarkHarnessTests(unittest.TestCase):
                 {
                     ("multiprocessing.Queue", "bytes_copy"),
                     ("multiprocessing.SimpleQueue", "bytes_copy"),
-                    ("fast_multiprocessing.FixedSpscQueue", "bytes_copy"),
-                    ("fast_multiprocessing.FixedSpscQueue", "reusable_buffer"),
-                    ("fast_multiprocessing.FixedSpscQueue", "zero_copy_claim"),
+                    ("fast_queues.FixedSpscQueue", "bytes_copy"),
+                    ("fast_queues.FixedSpscQueue", "reusable_buffer"),
+                    ("fast_queues.FixedSpscQueue", "zero_copy_claim"),
                 },
             )
             for r in by_size[sz]:
@@ -338,11 +338,11 @@ class BenchmarkHarnessTests(unittest.TestCase):
         queues = {r["queue"] for r in records}
         self.assertTrue(
             {
-                "fast_multiprocessing.Queue",
-                "fast_multiprocessing.FixedQueue",
-                "fast_multiprocessing.SpscQueue",
-                "fast_multiprocessing.FixedSpscQueue",
-                "fast_multiprocessing.ObjectQueue (spsc=True)",
+                "fast_queues.Queue",
+                "fast_queues.FixedQueue",
+                "fast_queues.SpscQueue",
+                "fast_queues.FixedSpscQueue",
+                "fast_queues.ObjectQueue (spsc=True)",
                 "multiprocessing.Queue",
             }
             <= queues
@@ -407,9 +407,9 @@ class BenchmarkHarnessTests(unittest.TestCase):
             payload_size=64,
         )
         names = [name for name, _, _, _ in entries]
-        self.assertIn("fast_multiprocessing.TorchQueue (shared)", names)
-        self.assertIn("fast_multiprocessing.TorchQueue (inline, spsc=True)", names)
-        self.assertIn("fast_multiprocessing.TorchQueue (auto, spsc=True)", names)
+        self.assertIn("fast_queues.TorchQueue (shared)", names)
+        self.assertIn("fast_queues.TorchQueue (inline, spsc=True)", names)
+        self.assertIn("fast_queues.TorchQueue (auto, spsc=True)", names)
         self.assertIn("torch.multiprocessing.Queue", names)
 
     def test_bench_torch_and_tensor_queues_require_torch_cleanly(self) -> None:
@@ -473,7 +473,7 @@ class BenchmarkHarnessTests(unittest.TestCase):
             records = json.loads(proc.stdout)
             queue_names = {r["queue"] for r in records}
             self.assertIn("torch.multiprocessing.Queue", queue_names)
-            self.assertIn("fast_multiprocessing.TorchQueue (shared)", queue_names)
+            self.assertIn("fast_queues.TorchQueue (shared)", queue_names)
             for r in records:
                 self.assertEqual(r["payload_kind"], kind)
                 self.assertGreater(r["messages_per_second"], 0.0)
@@ -513,8 +513,8 @@ class BenchmarkHarnessTests(unittest.TestCase):
         workloads = {r["workload"] for r in records}
         self.assertEqual(workloads, {"shared", "fresh", "batch_dict"})
         queues = {r["queue"] for r in records}
-        self.assertIn("fast_multiprocessing.TorchQueue (shared)", queues)
-        self.assertIn("fast_multiprocessing.TorchQueue (inline, spsc=True)", queues)
+        self.assertIn("fast_queues.TorchQueue (shared)", queues)
+        self.assertIn("fast_queues.TorchQueue (inline, spsc=True)", queues)
         self.assertIn("torch.multiprocessing.Queue", queues)
         for r in records:
             self.assertGreater(r["messages_per_second"], 0.0)

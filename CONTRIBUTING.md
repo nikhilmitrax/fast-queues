@@ -27,7 +27,7 @@ python -m maturin develop --release --locked
 
 ## 7-Layer Verification Architecture
 
-`fast-multiprocessing` uses a seven-layer verification stack covering Rust
+`fast-queues` uses a seven-layer verification stack covering Rust
 memory safety, atomic concurrency, Python runtime contracts, static typing,
 documentation, and release packaging:
 
@@ -49,7 +49,7 @@ documentation, and release packaging:
    `ObjectQueue` out-of-band buffers, and Hypothesis state-machine/property
    fuzzing (`fast`, `ci`, and `deep` profiles).
 6. **Typing, stub parity & executable docs (`mypy.stubtest`, `mypy --strict`)**:
-   Verifies `python/fast_multiprocessing/_rust.pyi` matches the compiled
+   Verifies `python/fast_queues/_rust.pyi` matches the compiled
    extension, checks strict static typing across the public API, and executes
    Python snippets from `README.md` and `docs/usage.md`.
 7. **Packaging, release validation & mutation testing (`maturin`, `check_release.py`, `cargo-mutants`)**:
@@ -113,7 +113,7 @@ HYPOTHESIS_PROFILE=ci python -m pytest -v
 HYPOTHESIS_PROFILE=deep python -m pytest -v
 
 # 6. Type stub parity & examples
-python -m mypy.stubtest fast_multiprocessing._rust
+python -m mypy.stubtest fast_queues._rust
 python examples/spawn_queue.py
 python examples/fixed_spsc_batch.py
 
@@ -127,7 +127,7 @@ cargo +stable mutants --no-default-features
 Always verify `build_profile() == "release"` before benchmarking:
 
 ```python
-from fast_multiprocessing import build_profile
+from fast_queues import build_profile
 
 assert build_profile() == "release"
 ```
@@ -152,5 +152,5 @@ each file's `summary` block:
 
 Keep changes focused. Do not commit generated build artifacts, virtual
 environments, or scratch files. Update `README.md`, `docs/usage.md`, and
-`python/fast_multiprocessing/_rust.pyi` whenever public signatures or semantics
+`python/fast_queues/_rust.pyi` whenever public signatures or semantics
 change.

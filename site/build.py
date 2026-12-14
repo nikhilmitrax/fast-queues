@@ -1,4 +1,4 @@
-"""Static site & benchmark data builder for the fast-multiprocessing companion site."""
+"""Static site & benchmark data builder for the fast-queues companion site."""
 
 from __future__ import annotations
 
@@ -126,7 +126,7 @@ def _metric_median(metrics: dict[str, Any], name: str) -> float | None:
 
 
 def _short_queue_name(queue: str) -> str:
-    return queue.removeprefix("fast_multiprocessing.")
+    return queue.removeprefix("fast_queues.")
 
 
 def _load_release_captures(version: str) -> list[SuiteCapture]:
@@ -478,7 +478,7 @@ def render_root_redirect(version: str) -> str:
     base_tmpl = (SITE_ROOT / "templates" / "base.html").read_text(encoding="utf-8")
     main_content = (
         '<div class="hero">\n'
-        f'  <p class="eyebrow">fast-multiprocessing &middot; v{html.escape(version)}</p>\n'
+        f'  <p class="eyebrow">fast-queues &middot; v{html.escape(version)}</p>\n'
         "  <h1>Companion Documentation &amp; Benchmarks</h1>\n"
         '  <p class="subtitle">\n'
         '    Redirecting to the <a href="./benchmarks/">Benchmarks</a> report.\n'
@@ -493,7 +493,7 @@ def render_root_redirect(version: str) -> str:
         "</div>"
     )
     return base_tmpl.format(
-        page_title=f"fast-multiprocessing v{html.escape(version)}",
+        page_title=f"fast-queues v{html.escape(version)}",
         page_description="Shared-memory Rust IPC queues for local Python processes — benchmarks and architecture telemetry.",
         asset_prefix="./",
         version=html.escape(version),
@@ -525,7 +525,7 @@ def build_site(out_dir: Path, *, verify: bool = False) -> None:
 
     compact_json = json.dumps(dataset, separators=(",", ":"), sort_keys=True)
     (assets_out / "benchmark-data.js").write_text(
-        f"window.FMP_BENCHMARK_DATA = {compact_json};\n",
+        f"window.FQ_BENCHMARK_DATA = {compact_json};\n",
         encoding="utf-8",
     )
 
@@ -533,8 +533,8 @@ def build_site(out_dir: Path, *, verify: bool = False) -> None:
         template_name="benchmarks.html",
         active_id="benchmarks",
         asset_prefix="../",
-        page_title=f"Benchmarks — fast-multiprocessing v{version}",
-        page_description="Release throughput, active vs. parked wakeup latency, payload sweeps, and ObjectQueue/TorchQueue benchmarks for fast-multiprocessing.",
+        page_title=f"Benchmarks — fast-queues v{version}",
+        page_description="Release throughput, active vs. parked wakeup latency, payload sweeps, and ObjectQueue/TorchQueue benchmarks for fast-queues.",
         version=version,
         body_scripts=(
             '  <script src="../assets/benchmark-data.js"></script>\n'

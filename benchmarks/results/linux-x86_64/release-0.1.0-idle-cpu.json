@@ -13,13 +13,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.32510057209486465,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.Queue",
+        "queue": "fast_queues.Queue",
         "wall_s": 3.0006099149999272
       },
       {
@@ -27,13 +27,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3199327766847569,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedQueue",
+        "queue": "fast_queues.FixedQueue",
         "wall_s": 3.0006303510000407
       },
       {
@@ -41,13 +41,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3332992403414465,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.SpscQueue",
+        "queue": "fast_queues.SpscQueue",
         "wall_s": 3.0006068989999903
       },
       {
@@ -55,13 +55,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3256620592607084,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "queue": "fast_queues.FixedSpscQueue",
         "wall_s": 3.0006565769999725
       },
       {
@@ -69,13 +69,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.31653097620022913,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "queue": "fast_queues.ObjectQueue (spsc=True)",
         "wall_s": 3.0006541899999775
       },
       {
@@ -83,7 +83,7 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.024535980636161355,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
@@ -99,13 +99,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3315656691799101,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.Queue",
+        "queue": "fast_queues.Queue",
         "wall_s": 3.000612224000065
       },
       {
@@ -113,13 +113,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.34008943144987636,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedQueue",
+        "queue": "fast_queues.FixedQueue",
         "wall_s": 3.0006813080000256
       },
       {
@@ -127,13 +127,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.30723583185068903,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.SpscQueue",
+        "queue": "fast_queues.SpscQueue",
         "wall_s": 3.000626569000019
       },
       {
@@ -141,13 +141,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.33583014374791015,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "queue": "fast_queues.FixedSpscQueue",
         "wall_s": 3.000624032000019
       },
       {
@@ -155,13 +155,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3295611911801893,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "queue": "fast_queues.ObjectQueue (spsc=True)",
         "wall_s": 3.0006567110000333
       },
       {
@@ -169,7 +169,7 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.025536220954017752,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
@@ -185,13 +185,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.31233512788982815,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.Queue",
+        "queue": "fast_queues.Queue",
         "wall_s": 3.0006231009999738
       },
       {
@@ -199,13 +199,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.33193134796702845,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedQueue",
+        "queue": "fast_queues.FixedQueue",
         "wall_s": 3.0006204779999734
       },
       {
@@ -213,13 +213,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3235660902598798,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.SpscQueue",
+        "queue": "fast_queues.SpscQueue",
         "wall_s": 3.000623455999971
       },
       {
@@ -227,13 +227,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3245017551744036,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.FixedSpscQueue",
+        "queue": "fast_queues.FixedSpscQueue",
         "wall_s": 3.0006001030000107
       },
       {
@@ -241,13 +241,13 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.3156656808116155,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
         "platform": "Linux-7.0.0-1017-azure-x86_64-with-glibc2.39",
         "python_version": "3.13.18",
-        "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+        "queue": "fast_queues.ObjectQueue (spsc=True)",
         "wall_s": 3.0006429510000316
       },
       {
@@ -255,7 +255,7 @@
         "cpu_brand": "AMD EPYC 7763 64-Core Processor",
         "cpu_percent_of_one_core": 0.025801125341349807,
         "duration_s": 3.0,
-        "fast_multiprocessing_build_profile": "release",
+        "fast_queues_build_profile": "release",
         "get_timeout_s": 0.5,
         "machine": "x86_64",
         "os_kernel": "Linux 7.0.0-1017-azure",
@@ -279,7 +279,7 @@
           "q75": 0.3283331206373874
         }
       },
-      "queue": "fast_multiprocessing.Queue",
+      "queue": "fast_queues.Queue",
       "repeats": 3
     },
     {
@@ -294,7 +294,7 @@
           "q75": 0.33601038970845243
         }
       },
-      "queue": "fast_multiprocessing.FixedQueue",
+      "queue": "fast_queues.FixedQueue",
       "repeats": 3
     },
     {
@@ -309,7 +309,7 @@
           "q75": 0.3284326653006632
         }
       },
-      "queue": "fast_multiprocessing.SpscQueue",
+      "queue": "fast_queues.SpscQueue",
       "repeats": 3
     },
     {
@@ -324,7 +324,7 @@
           "q75": 0.3307461015043093
         }
       },
-      "queue": "fast_multiprocessing.FixedSpscQueue",
+      "queue": "fast_queues.FixedSpscQueue",
       "repeats": 3
     },
     {
@@ -339,7 +339,7 @@
           "q75": 0.3230460836902092
         }
       },
-      "queue": "fast_multiprocessing.ObjectQueue (spsc=True)",
+      "queue": "fast_queues.ObjectQueue (spsc=True)",
       "repeats": 3
     },
     {

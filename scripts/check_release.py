@@ -13,10 +13,10 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_TAGS = ("cp311", "cp312", "cp313", "cp314")
 LINUX_WHEEL_RE = re.compile(
-    r"^fast_multiprocessing-(?P<version>[^-]+)-(?P<py>cp3\d+)-(?P=py)-manylinux_[0-9]+_[0-9]+_x86_64(?:\.manylinux2014_x86_64)?\.whl$"
+    r"^fast_queues-(?P<version>[^-]+)-(?P<py>cp3\d+)-(?P=py)-manylinux_[0-9]+_[0-9]+_x86_64(?:\.manylinux2014_x86_64)?\.whl$"
 )
 MACOS_WHEEL_RE = re.compile(
-    r"^fast_multiprocessing-(?P<version>[^-]+)-(?P<py>cp3\d+)-(?P=py)-macosx_11_0_arm64\.whl$"
+    r"^fast_queues-(?P<version>[^-]+)-(?P<py>cp3\d+)-(?P=py)-macosx_11_0_arm64\.whl$"
 )
 
 
@@ -27,7 +27,7 @@ def require(condition: bool, message: str) -> None:
 
 def check_metadata(data: bytes, version: str) -> None:
     metadata = BytesParser().parsebytes(data)
-    require(metadata["Name"] == "fast-multiprocessing", "unexpected package name")
+    require(metadata["Name"] == "fast-queues", "unexpected package name")
     require(metadata["Version"] == version, "archive version differs from Cargo.toml")
     python_range = set(metadata["Requires-Python"].replace(" ", "").split(","))
     require(python_range == {">=3.11", "<3.15"}, "unexpected Python support range")
@@ -74,23 +74,23 @@ def check_elf_x86_64(data: bytes) -> None:
 
 
 def check_wheel_archive(path: Path, version: str, platform_kind: str) -> None:
-    prefix = f"fast_multiprocessing-{version}"
+    prefix = f"fast_queues-{version}"
     with zipfile.ZipFile(path) as archive:
         names = set(archive.namelist())
         info = f"{prefix}.dist-info"
         required = {
-            "fast_multiprocessing/__init__.py",
-            "fast_multiprocessing/_object_queue.py",
-            "fast_multiprocessing/_rust.pyi",
-            "fast_multiprocessing/_torch_queue.py",
-            "fast_multiprocessing/py.typed",
+            "fast_queues/__init__.py",
+            "fast_queues/_object_queue.py",
+            "fast_queues/_rust.pyi",
+            "fast_queues/_torch_queue.py",
+            "fast_queues/py.typed",
             f"{info}/licenses/LICENSE",
         }
         require(required <= names, f"missing package files in {path.name}")
         extensions = [
             name
             for name in names
-            if name.startswith("fast_multiprocessing/_rust.") and name.endswith(".so")
+            if name.startswith("fast_queues/_rust.") and name.endswith(".so")
         ]
         require(len(extensions) == 1, f"expected one native extension in {path.name}")
         ext_bytes = archive.read(extensions[0])
@@ -121,7 +121,7 @@ def expected_sdist_sources(root: Path = ROOT) -> set[str]:
 
 
 def check_sdist_archive(path: Path, version: str) -> None:
-    prefix = f"fast_multiprocessing-{version}"
+    prefix = f"fast_queues-{version}"
     with tarfile.open(path) as archive:
         names = {name.removeprefix(f"{prefix}/") for name in archive.getnames()}
         required = {
@@ -154,11 +154,11 @@ def check_sdist_archive(path: Path, version: str) -> None:
             "src/wait.rs",
             "docs/releasing.md",
             "docs/usage.md",
-            "python/fast_multiprocessing/__init__.py",
-            "python/fast_multiprocessing/_object_queue.py",
-            "python/fast_multiprocessing/_rust.pyi",
-            "python/fast_multiprocessing/_torch_queue.py",
-            "python/fast_multiprocessing/py.typed",
+            "python/fast_queues/__init__.py",
+            "python/fast_queues/_object_queue.py",
+            "python/fast_queues/_rust.pyi",
+            "python/fast_queues/_torch_queue.py",
+            "python/fast_queues/py.typed",
             "tests/conftest.py",
             "tests/test_benchmark_harness.py",
             "tests/test_contract_matrix.py",
@@ -217,7 +217,7 @@ def check_sdist_archive(path: Path, version: str) -> None:
 
 
 def check_dist(directory: Path, version: str, platform_selection: str = "all") -> None:
-    prefix = f"fast_multiprocessing-{version}"
+    prefix = f"fast_queues-{version}"
     sdist_name = f"{prefix}.tar.gz"
     files = {path.name for path in directory.iterdir() if path.is_file()} - {"SHA256SUMS"}
 

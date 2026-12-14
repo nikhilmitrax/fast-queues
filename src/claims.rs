@@ -229,7 +229,7 @@ impl Drop for ReadViewState {
 /// Entering `with q.claim_get() as view:` yields a read-only `memoryview` directly
 /// backed by the ring slot without copying bytes. Exiting the `with` block releases
 /// the `memoryview` and returns the slot to producers.
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct SlotReadView {
     state: Mutex<ReadViewState>,
     len: usize,
@@ -423,7 +423,7 @@ struct WriteViewState {
 /// directly backed by the producer slot in shared memory. On normal exit, the slot
 /// is published with zero intermediate copies; if an exception escapes the `with`
 /// block (or `abort()` is called), the slot is left unpublished.
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct SlotWriteView {
     state: Mutex<WriteViewState>,
     capacity_bytes: usize,

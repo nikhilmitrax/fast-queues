@@ -15,8 +15,8 @@ import sys
 
 import pytest
 
-import fast_multiprocessing as fm
-from fast_multiprocessing import ObjectQueue, TorchMultiprocessingContext, TorchQueue, get_torch_context
+import fast_queues as fq
+from fast_queues import ObjectQueue, TorchMultiprocessingContext, TorchQueue, get_torch_context
 
 _HAS_TORCH = importlib.util.find_spec("torch") is not None
 
@@ -99,10 +99,10 @@ START_METHOD_PARAMS = _start_method_params()
 # ---------------------------------------------------------------------------
 
 
-def test_import_fast_multiprocessing_does_not_load_torch() -> None:
+def test_import_fast_queues_does_not_load_torch() -> None:
     was_loaded = "torch" in sys.modules
     if not was_loaded:
-        importlib.reload(fm)
+        importlib.reload(fq)
         assert "torch" not in sys.modules
 
 

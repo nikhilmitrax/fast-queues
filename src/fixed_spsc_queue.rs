@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 const DEFAULT_RECORD_SIZE: usize = 64;
 
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct FixedSpscQueue {
     ring: Arc<FixedSpscRing>,
 }
@@ -147,7 +147,7 @@ impl FixedSpscQueue {
     }
 
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
-        let module = py.import("fast_multiprocessing._rust")?;
+        let module = py.import("fast_queues._rust")?;
         let rebuild = module
             .getattr("FixedSpscQueue")?
             .getattr("_from_descriptor")?

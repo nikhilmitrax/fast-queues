@@ -58,4 +58,4 @@ jobs:
         run: |
           gh release create "$RELEASE_TAG" dist/*.whl dist/*.tar.gz dist/SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
-            --title "fast-multiprocessing $RELEASE_TAG" --notes-file CHANGELOG.md
+            --title "fast-queues $RELEASE_TAG" --notes-file CHANGELOG.md

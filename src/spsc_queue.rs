@@ -14,7 +14,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyList, PyType};
 use std::sync::Arc;
 
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct SpscQueue {
     ring: Arc<SpscRing>,
 }
@@ -139,7 +139,7 @@ impl SpscQueue {
     }
 
     fn __reduce__(&self, py: Python<'_>) -> PyResult<(Py<PyAny>, (String, usize, usize))> {
-        let module = py.import("fast_multiprocessing._rust")?;
+        let module = py.import("fast_queues._rust")?;
         let rebuild = module
             .getattr("SpscQueue")?
             .getattr("_from_descriptor")?

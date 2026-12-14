@@ -3,14 +3,14 @@ requires = ["maturin>=1.8,<2"]
 build-backend = "maturin"
 
 [project]
-name = "fast-multiprocessing"
+name = "fast-queues"
 dynamic = ["version"]
-description = "Rust-backed multiprocessing primitives for low-latency local IPC"
+description = "Rust-backed shared-memory queues for low-latency local IPC"
 requires-python = ">=3.11,<3.15"
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "fast-multiprocessing contributors" }]
+authors = [{ name = "fast-queues contributors" }]
 keywords = ["ipc", "multiprocessing", "queue", "rust", "shared-memory"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -30,7 +30,7 @@ classifiers = [
 
 [tool.maturin]
 python-source = "python"
-module-name = "fast_multiprocessing._rust"
+module-name = "fast_queues._rust"
 features = ["pyo3/extension-module"]
 locked = true
 include = [
@@ -70,7 +70,7 @@ markers = [
 ]
 
 [tool.mypy]
-files = ["python/fast_multiprocessing"]
+files = ["python/fast_queues"]
 mypy_path = "python"
 strict = true
 warn_unreachable = true

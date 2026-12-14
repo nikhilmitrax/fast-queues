@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 const DEFAULT_PRODUCER_CLAIM_LIMIT: usize = 64;
 
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct Queue {
     ring: Arc<SharedRing>,
     producer_claim_limit: usize,
@@ -78,7 +78,7 @@ impl Queue {
     }
 
     fn __reduce__(&self, py: Python<'_>) -> PyResult<QueueReduceTuple> {
-        let module = py.import("fast_multiprocessing._rust")?;
+        let module = py.import("fast_queues._rust")?;
         let rebuild = module
             .getattr("Queue")?
             .getattr("_from_descriptor")?

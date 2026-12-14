@@ -39,7 +39,7 @@ python scripts/check_release.py --tag v0.1.0 --dist-dir dist --platform single-w
 Tag and push:
 
 ```bash
-git tag -a v0.1.0 -m 'fast-multiprocessing 0.1.0'
+git tag -a v0.1.0 -m 'fast-queues 0.1.0'
 git push origin master
 git push origin v0.1.0
 ```

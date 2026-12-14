@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const DATA = window.FMP_BENCHMARK_DATA;
+  const DATA = window.FQ_BENCHMARK_DATA;
   if (!DATA || !Array.isArray(DATA.entries)) {
     return;
   }
@@ -15,7 +15,7 @@
     latRegime: "active",
     latSuite: "queues-spsc-64b",
     bufView: "receive",
-    bufQueue: "fast_multiprocessing.FixedSpscQueue",
+    bufQueue: "fast_queues.FixedSpscQueue",
     objView: "dict",
     ledgerPlatform: "macos_arm64",
     ledgerSuite: "all",
@@ -28,7 +28,7 @@
   const SWEEP_SERIES = [
     {
       key: "bytes_copy",
-      queue: "fast_multiprocessing.FixedSpscQueue",
+      queue: "fast_queues.FixedSpscQueue",
       mode: "bytes_copy",
       label: "FixedSpscQueue (put/get)",
       color: "var(--ch3)",
@@ -36,7 +36,7 @@
     },
     {
       key: "reusable_buffer",
-      queue: "fast_multiprocessing.FixedSpscQueue",
+      queue: "fast_queues.FixedSpscQueue",
       mode: "reusable_buffer",
       label: "FixedSpscQueue (put/get_into)",
       color: "var(--ch1)",
@@ -44,7 +44,7 @@
     },
     {
       key: "zero_copy_claim",
-      queue: "fast_multiprocessing.FixedSpscQueue",
+      queue: "fast_queues.FixedSpscQueue",
       mode: "zero_copy_claim",
       label: "FixedSpscQueue (claim_put/claim_get)",
       color: "var(--ch2)",
@@ -264,9 +264,9 @@
     }
 
     const spsc64 = entriesFor(state.platform, "queues-spsc-64b");
-    const qFast = spsc64.find((e) => e.queue === "fast_multiprocessing.Queue");
+    const qFast = spsc64.find((e) => e.queue === "fast_queues.Queue");
     const qFixedSpsc = spsc64.find(
-      (e) => e.queue === "fast_multiprocessing.FixedSpscQueue"
+      (e) => e.queue === "fast_queues.FixedSpscQueue"
     );
     const qMp = spsc64.find((e) => e.queue === "multiprocessing.Queue");
     const packed = entriesFor(state.platform, "batch-fixed-spsc-packed")[0];
@@ -275,11 +275,11 @@
     );
     const oobEntries = entriesFor(state.platform, "queues-oob-1m");
     const oobSpsc = oobEntries.find(
-      (e) => e.queue === "fast_multiprocessing.ObjectQueue (spsc=True)"
+      (e) => e.queue === "fast_queues.ObjectQueue (spsc=True)"
     );
     const dictEntries = entriesFor(state.platform, "queues-dict-spsc");
     const dictSpsc = dictEntries.find(
-      (e) => e.queue === "fast_multiprocessing.ObjectQueue (spsc=True)"
+      (e) => e.queue === "fast_queues.ObjectQueue (spsc=True)"
     );
 
     const bestSpsc = qFast || qFixedSpsc;
@@ -359,7 +359,7 @@
       const b3 = entriesFor(state.platform, "batch-queue-mpsc-packed");
       const spscRef = entriesFor(state.platform, "queues-spsc-64b").filter(
         (e) =>
-          e.queue === "fast_multiprocessing.FixedSpscQueue" ||
+          e.queue === "fast_queues.FixedSpscQueue" ||
           e.queue === "multiprocessing.Queue"
       );
       rows = [...b1, ...b2, ...b3, ...spscRef];

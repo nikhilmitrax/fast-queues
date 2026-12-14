@@ -70,7 +70,7 @@
     tens of microseconds per transfer long before CPU cache or DRAM bandwidth saturates.
   </p>
   <p>
-    <code>fast-multiprocessing</code> replaces that pipeline with lock-free POSIX shared-memory rings:
+    <code>fast-queues</code> replaces that pipeline with lock-free POSIX shared-memory rings:
     dedicated single-producer single-consumer (<code>SpscQueue</code>, <code>FixedSpscQueue</code>) and Vyukov-sequenced
     multi-producer multi-consumer (<code>Queue</code>, <code>FixedQueue</code>) structures padded to 128-byte cache lines.
     Note that on the 2-vCPU (1 physical core &times; 2 SMT threads) GitHub Actions Linux VM, <code>4P &rarr; 1C</code>
@@ -106,7 +106,7 @@
 
     <div class="chart-stage">
       <div class="chart-legend">
-        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> median</span>
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_queues</code> median</span>
         <span class="legend-item"><span class="legend-swatch swatch-muted"></span>stdlib <code>multiprocessing</code> median</span>
         <span class="legend-item"><span class="legend-swatch swatch-ch2"></span>Min&ndash;Max range &amp; IQR bar</span>
       </div>
@@ -216,7 +216,7 @@
 
     <div class="chart-stage">
       <div class="chart-legend">
-        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> p50 &rarr; p99 (&rarr; p99.9 tick)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_queues</code> p50 &rarr; p99 (&rarr; p99.9 tick)</span>
         <span class="legend-item"><span class="legend-swatch swatch-bad"></span>stdlib <code>multiprocessing</code> p50 &rarr; p99</span>
       </div>
       <svg id="latSvg" class="chart-svg" viewBox="0 0 920 275" role="img" aria-label="Round-trip latency percentile chart"></svg>
@@ -233,7 +233,7 @@
   </div>
   <p>
     When ring capacity &times; slot size is page-aligned (4 KiB on Linux x86-64, 16 KiB on Apple Silicon),
-    <code>fast-multiprocessing</code> double-maps the shared-memory payload region back-to-back in virtual address space
+    <code>fast-queues</code> double-maps the shared-memory payload region back-to-back in virtual address space
     so wrapping ring batches execute as one contiguous <code>memcpy</code>. At <code>64 KiB</code>, the difference between
     allocating temporary <code>bytes(payload)</code> copies and passing buffers directly (or calling <code>claim_put</code>/<code>claim_get</code>)
     shows immediately across all four native queue classes.
@@ -256,10 +256,10 @@
       </div>
       <div class="control-group" role="group" aria-label="Queue family filter" id="bufQueueGroup">
         <span class="control-label">Queue</span>
-        <button type="button" class="preset-btn active" data-buf-queue="fast_multiprocessing.FixedSpscQueue">FixedSpscQueue</button>
-        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.SpscQueue">SpscQueue</button>
-        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.FixedQueue">FixedQueue</button>
-        <button type="button" class="preset-btn" data-buf-queue="fast_multiprocessing.Queue">Queue</button>
+        <button type="button" class="preset-btn active" data-buf-queue="fast_queues.FixedSpscQueue">FixedSpscQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_queues.SpscQueue">SpscQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_queues.FixedQueue">FixedQueue</button>
+        <button type="button" class="preset-btn" data-buf-queue="fast_queues.Queue">Queue</button>
       </div>
     </div>
 
@@ -311,7 +311,7 @@
 
     <div class="chart-stage">
       <div class="chart-legend">
-        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_multiprocessing</code> (<code>ObjectQueue</code> / <code>TorchQueue</code>)</span>
+        <span class="legend-item"><span class="legend-swatch swatch-accent"></span><code>fast_queues</code> (<code>ObjectQueue</code> / <code>TorchQueue</code>)</span>
         <span class="legend-item"><span class="legend-swatch swatch-muted"></span>stdlib / <code>torch.multiprocessing.Queue</code></span>
       </div>
       <svg id="objSvg" class="chart-svg" viewBox="0 0 920 320" role="img" aria-label="ObjectQueue and TorchQueue benchmark chart"></svg>
@@ -348,7 +348,7 @@
   <div class="ab-grid">
     <div class="ab-card highlight-good">
       <h3>
-        <span>Choose <code>fast-multiprocessing</code> when</span>
+        <span>Choose <code>fast-queues</code> when</span>
         <span class="badge badge-good">Fit</span>
       </h3>
       <ul>

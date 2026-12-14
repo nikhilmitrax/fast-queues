@@ -16,7 +16,7 @@ use std::sync::Arc;
 const DEFAULT_PRODUCER_CLAIM_LIMIT: usize = 32;
 const DEFAULT_RECORD_SIZE: usize = 64;
 
-#[pyclass(module = "fast_multiprocessing._rust", frozen)]
+#[pyclass(module = "fast_queues._rust", frozen)]
 pub struct FixedQueue {
     ring: Arc<SharedRing>,
     producer_claim_limit: usize,
@@ -81,7 +81,7 @@ impl FixedQueue {
     }
 
     fn __reduce__(&self, py: Python<'_>) -> PyResult<FixedReduceTuple> {
-        let module = py.import("fast_multiprocessing._rust")?;
+        let module = py.import("fast_queues._rust")?;
         let rebuild = module
             .getattr("FixedQueue")?
             .getattr("_from_descriptor")?

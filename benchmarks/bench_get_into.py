@@ -25,8 +25,8 @@ from benchmarks._common import (  # noqa: E402
     run_timed_workers,
 )
 from benchmarks.bench_queues import _producer  # noqa: E402
-from fast_multiprocessing import FixedQueue, FixedSpscQueue, Queue, SpscQueue  # noqa: E402
-from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
+from fast_queues import FixedQueue, FixedSpscQueue, Queue, SpscQueue  # noqa: E402
+from fast_queues import build_profile as fast_build_profile  # noqa: E402
 
 
 @dataclass
@@ -50,43 +50,43 @@ class GetIntoBenchResult:
     platform: str
     machine: str
     start_method: str
-    fast_multiprocessing_build_profile: str
+    fast_queues_build_profile: str
 
 
 QUEUE_FACTORIES = {
     "queue": [
-        ("fast_multiprocessing.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size))
+        ("fast_queues.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size))
     ],
     "spsc": [
         (
-            "fast_multiprocessing.SpscQueue",
+            "fast_queues.SpscQueue",
             lambda capacity, slot_size, payload_size: SpscQueue(capacity, slot_size),
         )
     ],
     "fixed-queue": [
         (
-            "fast_multiprocessing.FixedQueue",
+            "fast_queues.FixedQueue",
             lambda capacity, slot_size, payload_size: FixedQueue(capacity, payload_size),
         )
     ],
     "fixed-spsc": [
         (
-            "fast_multiprocessing.FixedSpscQueue",
+            "fast_queues.FixedSpscQueue",
             lambda capacity, slot_size, payload_size: FixedSpscQueue(capacity, payload_size),
         )
     ],
     "all": [
-        ("fast_multiprocessing.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size)),
+        ("fast_queues.Queue", lambda capacity, slot_size, payload_size: Queue(capacity, slot_size)),
         (
-            "fast_multiprocessing.SpscQueue",
+            "fast_queues.SpscQueue",
             lambda capacity, slot_size, payload_size: SpscQueue(capacity, slot_size),
         ),
         (
-            "fast_multiprocessing.FixedQueue",
+            "fast_queues.FixedQueue",
             lambda capacity, slot_size, payload_size: FixedQueue(capacity, payload_size),
         ),
         (
-            "fast_multiprocessing.FixedSpscQueue",
+            "fast_queues.FixedSpscQueue",
             lambda capacity, slot_size, payload_size: FixedSpscQueue(capacity, payload_size),
         ),
     ],
@@ -310,7 +310,7 @@ def _bench_mode(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method="spawn",
-        fast_multiprocessing_build_profile=fast_build_profile(),
+        fast_queues_build_profile=fast_build_profile(),
     )
 
 

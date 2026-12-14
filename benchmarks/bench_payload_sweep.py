@@ -24,8 +24,8 @@ from benchmarks._common import (  # noqa: E402
     resolve_duration_and_messages,
     run_timed_workers,
 )
-from fast_multiprocessing import FixedSpscQueue  # noqa: E402
-from fast_multiprocessing import build_profile as fast_build_profile  # noqa: E402
+from fast_queues import FixedSpscQueue  # noqa: E402
+from fast_queues import build_profile as fast_build_profile  # noqa: E402
 
 
 @dataclass
@@ -49,7 +49,7 @@ class PayloadSweepResult:
     platform: str
     machine: str
     start_method: str
-    fast_multiprocessing_build_profile: str
+    fast_queues_build_profile: str
 
 
 def _capacity_for_payload(payload_size: int) -> int:
@@ -333,7 +333,7 @@ def _bench_entry(
         platform=platform.platform(),
         machine=platform.machine(),
         start_method=start_method,
-        fast_multiprocessing_build_profile=fast_build_profile(),
+        fast_queues_build_profile=fast_build_profile(),
     )
 
 
@@ -386,17 +386,17 @@ def main() -> None:
             ("multiprocessing.Queue", lambda c=capacity: ctx.Queue(maxsize=c), "bytes_copy"),
             ("multiprocessing.SimpleQueue", lambda: ctx.SimpleQueue(), "bytes_copy"),
             (
-                "fast_multiprocessing.FixedSpscQueue",
+                "fast_queues.FixedSpscQueue",
                 lambda c=capacity, sz=payload_size: FixedSpscQueue(capacity=c, record_size=sz),
                 "bytes_copy",
             ),
             (
-                "fast_multiprocessing.FixedSpscQueue",
+                "fast_queues.FixedSpscQueue",
                 lambda c=capacity, sz=payload_size: FixedSpscQueue(capacity=c, record_size=sz),
                 "reusable_buffer",
             ),
             (
-                "fast_multiprocessing.FixedSpscQueue",
+                "fast_queues.FixedSpscQueue",
                 lambda c=capacity, sz=payload_size: FixedSpscQueue(capacity=c, record_size=sz),
                 "zero_copy_claim",
             ),

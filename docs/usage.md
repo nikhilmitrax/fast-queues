@@ -2,7 +2,7 @@
 
 This guide covers the public queue classes, process sharing, buffer protocols,
 packed batching, zero-copy slot claims, `ObjectQueue`, `TorchQueue`, tuning,
-and lifecycle semantics for `fast-multiprocessing`.
+and lifecycle semantics for `fast-queues`.
 
 ## Queue Classes
 
@@ -33,7 +33,7 @@ queue handle open until spawned workers have started and attached.
 
 ```python
 import multiprocessing as mp
-from fast_multiprocessing import Queue
+from fast_queues import Queue
 
 
 def produce(queue: Queue, count: int) -> None:
@@ -71,7 +71,7 @@ after a consumer has already received `RuntimeError` and stopped reading.
   destructors: `SIGKILL`, crashes, and `os._exit()`. `multiprocessing` worker
   processes exit through `os._exit()`, so create queues in the long-lived
   parent rather than inside workers. On Linux, leaked segments appear under
-  `/dev/shm/fmp_*` and can be removed manually. On macOS they are not visible in
+  `/dev/shm/fq_*` and can be removed manually. On macOS they are not visible in
   the filesystem and persist until reboot.
 - On Linux the segment is fully reserved with `posix_fallocate` at creation, so
   an undersized `/dev/shm` raises `RuntimeError` instead of crashing later with
@@ -253,7 +253,7 @@ stdlib `pickle` protocol 5:
 
 ```python
 import pickle
-from fast_multiprocessing import ObjectQueue
+from fast_queues import ObjectQueue
 
 with ObjectQueue(capacity=512, slot_size=131072, spsc=True) as oq:
     oq.put({"meta": "frame-1", "payload": pickle.PickleBuffer(bytearray(65536))})
@@ -332,7 +332,7 @@ on construction and raises `ModuleNotFoundError` if PyTorch is not installed).
 ```python
 import torch
 from torch.utils.data import DataLoader, TensorDataset
-from fast_multiprocessing import TorchQueue, get_torch_context
+from fast_queues import TorchQueue, get_torch_context
 
 if __name__ == "__main__":
     with TorchQueue(maxsize=64, slot_size=65536, tensor_mode="auto") as tq:
@@ -358,4 +358,4 @@ if __name__ == "__main__":
 3. **Size streaming batches to `<= capacity // 2`** so producer and consumer
    pipeline concurrently without stalling on a full ring.
 4. **Confirm release builds** before benchmarking:
-   `assert fast_multiprocessing.build_profile() == "release"`.
+   `assert fast_queues.build_profile() == "release"`.

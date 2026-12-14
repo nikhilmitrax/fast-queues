@@ -37,7 +37,7 @@ jobs:
       - env:
           HYPOTHESIS_PROFILE: deep
         run: python -m pytest -v
-      - run: python -m mypy.stubtest fast_multiprocessing._rust
+      - run: python -m mypy.stubtest fast_queues._rust
 
   mutants:
     runs-on: ubuntu-24.04

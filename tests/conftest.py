@@ -13,7 +13,7 @@ from typing import Any
 from hypothesis import settings
 import pytest
 
-from fast_multiprocessing import (
+from fast_queues import (
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
@@ -203,11 +203,11 @@ def shm_cleanup() -> Iterator[ShmCleanupRegistry]:
 
 @pytest.fixture(autouse=True)
 def cleanup_own_shm() -> Iterator[None]:
-    """On Linux (/dev/shm), unlink any new fmp segments owned by this PID after gc."""
+    """On Linux (/dev/shm), unlink any new fq segments owned by this PID after gc."""
     if not _DEV_SHM.is_dir():
         yield
         return
-    prefix = f"fmp_{os.getpid():x}_"
+    prefix = f"fq_{os.getpid():x}_"
     before = {p.name for p in _DEV_SHM.iterdir() if p.name.startswith(prefix)}
     try:
         yield

@@ -23,7 +23,7 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from benchmarks._common import detect_cpu_brand, detect_os_kernel  # noqa: E402
-from fast_multiprocessing import (  # noqa: E402
+from fast_queues import (  # noqa: E402
     FixedQueue,
     FixedSpscQueue,
     ObjectQueue,
@@ -93,15 +93,15 @@ def main() -> None:
 
     ctx = mp.get_context("spawn")
     makers = (
-        ("fast_multiprocessing.Queue", lambda: Queue(capacity=1024, slot_size=64)),
-        ("fast_multiprocessing.FixedQueue", lambda: FixedQueue(capacity=1024, record_size=64)),
-        ("fast_multiprocessing.SpscQueue", lambda: SpscQueue(capacity=1024, slot_size=64)),
+        ("fast_queues.Queue", lambda: Queue(capacity=1024, slot_size=64)),
+        ("fast_queues.FixedQueue", lambda: FixedQueue(capacity=1024, record_size=64)),
+        ("fast_queues.SpscQueue", lambda: SpscQueue(capacity=1024, slot_size=64)),
         (
-            "fast_multiprocessing.FixedSpscQueue",
+            "fast_queues.FixedSpscQueue",
             lambda: FixedSpscQueue(capacity=1024, record_size=64),
         ),
         (
-            "fast_multiprocessing.ObjectQueue (spsc=True)",
+            "fast_queues.ObjectQueue (spsc=True)",
             lambda: ObjectQueue(capacity=1024, slot_size=512, spsc=True),
         ),
         ("multiprocessing.Queue", lambda: ctx.Queue(maxsize=1024)),
@@ -118,7 +118,7 @@ def main() -> None:
                 "python_version": platform.python_version(),
                 "platform": platform.platform(),
                 "machine": platform.machine(),
-                "fast_multiprocessing_build_profile": build_profile(),
+                "fast_queues_build_profile": build_profile(),
             }
         )
         records.append(rec)

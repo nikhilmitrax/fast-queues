@@ -1151,7 +1151,7 @@ fn wraparound_payload_canaries_and_metadata_isolation() {
 fn simulated_shm_detached_cleanup_and_error_paths() {
     // Error paths must fail cleanly without leaking SimShm or HashMap state.
     assert!(SharedMemory::create(0).is_err());
-    assert!(SharedMemory::open("/fmp_nonexistent_segment", 64).is_err());
+    assert!(SharedMemory::open("/fq_nonexistent_segment", 64).is_err());
 
     let seg_len = crate::layout::os_page_size();
     let seg = SharedMemory::create(seg_len).expect("create sim shm");
