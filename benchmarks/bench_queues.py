@@ -122,6 +122,7 @@ def _producer(
     pinned_cpus: list[int] | None,
     worker_slot: int,
     clone_per_send: bool = False,
+    tensor_payload: bool = False,
 ) -> None:
     apply_worker_affinity(pinned_cpus, worker_slot)
     if clone_per_send:
@@ -142,8 +143,9 @@ def _producer(
             q.put(payload)
         finished_ns = time.perf_counter_ns()
     timing_q.put((started_ns, finished_ns))
-    # Keep tensor senders alive until every receiver has detached its handles.
-    barrier.wait()
+    if tensor_payload:
+        # Tensor senders must stay alive until receivers detach their handles.
+        barrier.wait()
 
 
 def _consumer(
@@ -154,6 +156,7 @@ def _consumer(
     timing_q: Any,
     pinned_cpus: list[int] | None,
     worker_slot: int,
+    tensor_payload: bool = False,
 ) -> None:
     apply_worker_affinity(pinned_cpus, worker_slot)
     for _ in range(warmup_count):
@@ -164,8 +167,9 @@ def _consumer(
         q.get()
     finished_ns = time.perf_counter_ns()
     timing_q.put((started_ns, finished_ns))
-    # Keep tensor senders alive until every receiver has detached its handles.
-    barrier.wait()
+    if tensor_payload:
+        # Tensor senders must stay alive until receivers detach their handles.
+        barrier.wait()
 
 
 def _roundtrip_echo(
@@ -196,6 +200,7 @@ def _measure_throughput_once(
     pinned_cpus: list[int] | None,
     *,
     clone_per_send: bool = False,
+    tensor_payload: bool = False,
 ) -> tuple[float, int, int]:
     if timed_total % producers != 0 or timed_total % consumers != 0:
         raise ValueError("messages must divide evenly across producers and consumers")
@@ -223,6 +228,7 @@ def _measure_throughput_once(
                 timing_q,
                 pinned_cpus,
                 producers + idx,
+                tensor_payload,
             ),
         )
         for idx in range(consumers)
@@ -239,6 +245,7 @@ def _measure_throughput_once(
                 pinned_cpus,
                 idx,
                 clone_per_send,
+                tensor_payload,
             ),
         )
         for idx in range(producers)
@@ -393,6 +400,7 @@ def _bench_queue(
             explicit_warmup=explicit_warmup,
             pinned_cpus=pinned_cpus,
             clone_per_send=clone_per_send,
+            tensor_payload=payload_kind in {"tensor_shared", "tensor_fresh"},
         )
         return {
             "seconds": seconds,
